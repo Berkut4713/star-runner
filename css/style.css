@@ -44,6 +44,22 @@ body {
   max-height: 100%;
 }
 
+/* Диагностика на экране (включается адресом с ?debug=1) */
+#diag {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 200;
+  padding: 6px 8px;
+  background: rgba(2, 4, 5, 0.85);
+  color: #ffd27a;
+  font-size: 11px;
+  line-height: 1.35;
+  word-break: break-word;
+  pointer-events: none;
+}
+
 /* Подсказка про горизонтальную ориентацию */
 #rotate-hint {
   position: absolute;

@@ -75,6 +75,27 @@ const game = new Phaser.Game(gameConfig);
 // Доступ к игре из консоли разработчика и отладочных скриптов
 window.__game = game;
 
+// Диагностика на экране телефона: откройте адрес с ?debug=1
+// (пригодится, когда нет возможности подсоединить отладчик Safari).
+if (searchParams.get('debug')) {
+  const diag = document.getElementById('diag');
+  if (diag) {
+    diag.style.display = 'block';
+    const updateDiag = () => {
+      const errBox = document.getElementById('js-errors');
+      diag.textContent =
+        'экран ' + window.innerWidth + 'x' + window.innerHeight +
+        ' | мир ' + GAME_WIDTH + 'x' + GAME_HEIGHT +
+        ' | ' + (window.innerWidth > window.innerHeight ? 'ландшафт' : 'портрет') +
+        ' | canvas ' + (document.querySelector('#game canvas') ? 'есть' : 'нет') +
+        ' | ' + navigator.userAgent +
+        (errBox && errBox.textContent ? ' | ошибки: ' + errBox.textContent : ' | ошибок нет');
+    };
+    updateDiag();
+    setInterval(updateDiag, 500);
+  }
+}
+
 // Отладочный опрос: index.html#...debug пишет состояние в title и в скрытый блок.
 // Нужно для диагностики в headless-браузере (--dump-dom).
 if ((window.location.hash || '').indexOf('debug') >= 0) {

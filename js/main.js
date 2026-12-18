@@ -96,6 +96,13 @@ window.addEventListener('keydown', unlockOnce);
 // Останавливаем контекстное меню по правой кнопке и долгому тапу
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// Ширина игрового мира посчитана при загрузке под текущее соотношение сторон
+// (см. computeGameWidth в config.js). При повороте телефона пропорции другие,
+// поэтому перезагружаем страницу — мир пересчитается и снова заполнит экран.
+window.addEventListener('orientationchange', () => {
+  setTimeout(() => window.location.reload(), 250);
+});
+
 // При уходе со вкладки ставим игру на паузу
 document.addEventListener('visibilitychange', () => {
   const active = game.scene.getScenes(true).map((s) => s.scene.key);

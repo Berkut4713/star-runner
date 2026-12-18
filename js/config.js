@@ -1,17 +1,35 @@
 // Общие настройки игры: все "крутилки" собраны в одном месте.
 
-// Базовое разрешение сцены. Игра масштабируется под экран целиком (Scale.FIT).
-const GAME_WIDTH = 960;
+// Базовое разрешение сцены. Высота фиксированная, а ширина подстраивается под
+// реальное соотношение сторон окна: на телефоне в горизонтали экран заметно
+// шире 16:9 (у iPhone 13 примерно 19.5:9), и при жёстких 960x540 по бокам
+// оставались бы чёрные полосы. Для ПК и планшетов 16:9 ширина остаётся 960.
 const GAME_HEIGHT = 540;
+const GAME_WIDTH = computeGameWidth();
+
+// Считает ширину игрового мира по пропорциям окна. Размер берём у блока #game:
+// в CSS у него есть отступы под безопасную зону (вырез iPhone, скругления углов),
+// поэтому игровое поле не залезает под них.
+function computeGameWidth() {
+  const baseWidth = 960;
+  const el = document.getElementById('game');
+  const w = (el && el.clientWidth) || window.innerWidth || baseWidth;
+  const h = (el && el.clientHeight) || window.innerHeight || GAME_HEIGHT;
+  const fit = Math.round(GAME_HEIGHT * (w / h));
+  if (!isFinite(fit) || fit <= baseWidth) return baseWidth;
+  // Запасной верхний предел, чтобы совсем широкие экраны не растягивали мир бесконечно
+  return Math.min(1600, fit);
+}
 
 const CFG = {
   // Игрок
   player: {
     baseX: 240, // стартовая позиция по горизонтали
     minX: 80,
-    maxX: 870,
+    // Правый край игрового поля считается от фактической ширины мира
+    maxX: GAME_WIDTH - 90,
     minY: 80,
-    maxY: 470,
+    maxY: GAME_HEIGHT - 70,
     speed: 470, // пикселей в секунду при полном отклонении джойстика
     radius: 12, // радиус хитбокса
     lives: 3,

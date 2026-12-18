@@ -113,9 +113,29 @@ window.addEventListener('contextmenu', (e) => e.preventDefault());
 // Ширина игрового мира посчитана при загрузке под текущее соотношение сторон
 // (см. computeGameWidth в config.js). При повороте телефона пропорции другие,
 // поэтому перезагружаем страницу — мир пересчитается и снова заполнит экран.
-window.addEventListener('orientationchange', () => {
-  setTimeout(() => window.location.reload(), 250);
-});
+// Важно: перезагружаем только при реальной смене портрет <-> ландшафт и один раз.
+// iOS Safari может шлёпать orientationchange/ resize лишний раз (панели Safari,
+// первый рендер) — без этих проверок страница уходила в бесконечную перезагрузку.
+const initialLandscape = window.innerWidth > window.innerHeight;
+let rotationReloadStarted = false;
+let rotationTimer = null;
+
+function checkOrientationFlip() {
+  if (rotationReloadStarted) return;
+  const landscapeNow = window.innerWidth > window.innerHeight;
+  if (landscapeNow !== initialLandscape) {
+    rotationReloadStarted = true;
+    window.location.reload();
+  }
+}
+
+function onPossibleRotation() {
+  clearTimeout(rotationTimer);
+  rotationTimer = setTimeout(checkOrientationFlip, 300);
+}
+
+window.addEventListener('orientationchange', onPossibleRotation);
+window.addEventListener('resize', onPossibleRotation);
 
 // При уходе со вкладки ставим игру на паузу
 document.addEventListener('visibilitychange', () => {

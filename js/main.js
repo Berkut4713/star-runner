@@ -47,13 +47,27 @@ const gameConfig = {
 // Перехват ошибок для отладки: пишем их в скрытый блок и в title.
 // В обычной игре это не мешает и помогает быстро находить сбои.
 const errors = [];
-function reportError(message) {
-  errors.push(message);
+function reportError(message, source, lineno, colno) {
+  // Маскированная ошибка «Script error.» без файла и строки — не от наших
+  // скриптов (так браузер прячет ошибки чужих/внедрённых скриптов, например
+  // расширений Safari). Игру она не ломает, title портить не надо.
+  if (message === 'Script error.' && !source) {
+    try {
+      console.warn('[Star Runner] пропущено чужое Script error.');
+    } catch (e) {
+      // игнорируем
+    }
+    return;
+  }
+  const details = message + (source ? ' (' + source + ':' + lineno + ':' + colno + ')' : '');
+  errors.push(details);
   const box = document.getElementById('js-errors');
   if (box) box.textContent = errors.join(' | ');
-  document.title = 'ERR: ' + errors.length + ' ' + message;
+  document.title = 'ERR: ' + errors.length + ' ' + details;
 }
-window.addEventListener('error', (e) => reportError(e.message || 'unknown error'));
+window.addEventListener('error', (e) =>
+  reportError(e.message || 'unknown error', e.filename, e.lineno, e.colno)
+);
 window.addEventListener('unhandledrejection', (e) => reportError(String(e.reason)));
 
 const game = new Phaser.Game(gameConfig);

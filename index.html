@@ -1,0 +1,53 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Star Runner">
+<meta name="theme-color" content="#05080b">
+<meta name="description" content="Star Runner - стрелялка-раннер для компьютера и телефона">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>Star Runner</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<!-- Контейнер игры: Phaser создаёт здесь свой canvas -->
+<div id="game"></div>
+
+<!-- Подсказка повернуть телефон: показывается только в портретной ориентации на тач-устройствах -->
+<div id="rotate-hint">
+  <div class="rotate-box">
+    <div class="rotate-icon"></div>
+    <div class="rotate-text">Поверните телефон горизонтально</div>
+  </div>
+</div>
+
+<!-- Скрытый блок для сбора JS-ошибок (используется отладочными скриптами) -->
+<div id="js-errors" style="display:none"></div>
+
+<!-- Порядок подключения важен: сначала библиотека, потом модули, потом сцены, потом запуск -->
+<script src="vendor/phaser.min.js"></script>
+<script src="js/config.js"></script>
+<script src="js/storage.js"></script>
+<script src="js/sound.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/planets.js"></script>
+<script src="js/planets-shader.js"></script>
+<script src="js/aliens.js"></script>
+<script src="js/polyps.js"></script>
+<script src="js/background.js"></script>
+<script src="js/controls.js"></script>
+<script src="js/scenes/BootScene.js"></script>
+<script src="js/scenes/MenuScene.js"></script>
+<script src="js/scenes/GameScene.js"></script>
+<script src="js/scenes/GameOverScene.js"></script>
+<script src="js/scenes/RecordsScene.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

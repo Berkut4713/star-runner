@@ -1,0 +1,106 @@
+// Точка входа: конфигурация Phaser и запуск игры.
+
+// Рендерер можно принудительно переключить через ?renderer=canvas
+// (нужно для отладки и для очень старых устройств)
+const searchParams = new URLSearchParams(window.location.search);
+const forceCanvas = searchParams.get('renderer') === 'canvas';
+// Отладочный режим: упрощённый шейдер планет (?simpleplanet=1)
+if (searchParams.get('simpleplanet')) window.__planetShaderSimple = true;
+if (searchParams.get('nofx')) window.__fxOff = true;
+
+const gameConfig = {
+  type: forceCanvas ? Phaser.CANVAS : Phaser.AUTO, // WebGL, при недоступности — Canvas
+  parent: 'game',
+  width: GAME_WIDTH,
+  height: GAME_HEIGHT,
+  backgroundColor: '#05080b',
+  // Прозрачный фон не нужен: цвет задан выше
+  scale: {
+    mode: Phaser.Scale.FIT, // вписываем в экран с сохранением пропорций
+    autoCenter: Phaser.Scale.CENTER_BOTH,
+    width: GAME_WIDTH,
+    height: GAME_HEIGHT
+  },
+  physics: {
+    default: 'arcade',
+    arcade: {
+      gravity: { y: 0 },
+      debug: false
+    }
+  },
+  input: {
+    // Количество одновременных касаний: джойстик + стрельба + запас
+    activePointers: 3
+  },
+  render: {
+    antialias: true,
+    roundPixels: false,
+    powerPreference: 'high-performance'
+  },
+  fps: {
+    target: 60,
+    min: 30
+  },
+  scene: [BootScene, MenuScene, GameScene, GameOverScene, RecordsScene]
+};
+
+// Перехват ошибок для отладки: пишем их в скрытый блок и в title.
+// В обычной игре это не мешает и помогает быстро находить сбои.
+const errors = [];
+function reportError(message) {
+  errors.push(message);
+  const box = document.getElementById('js-errors');
+  if (box) box.textContent = errors.join(' | ');
+  document.title = 'ERR: ' + errors.length + ' ' + message;
+}
+window.addEventListener('error', (e) => reportError(e.message || 'unknown error'));
+window.addEventListener('unhandledrejection', (e) => reportError(String(e.reason)));
+
+const game = new Phaser.Game(gameConfig);
+
+// Доступ к игре из консоли разработчика и отладочных скриптов
+window.__game = game;
+
+// Отладочный опрос: index.html#...debug пишет состояние в title и в скрытый блок.
+// Нужно для диагностики в headless-браузере (--dump-dom).
+if ((window.location.hash || '').indexOf('debug') >= 0) {
+  setInterval(() => {
+    const scenes = game.scene.getScenes(true).map((s) => s.scene.key);
+    const active = scenes.join(',');
+    const gs = game.scene.getScene('Game');
+    const info =
+      'scenes=' + active +
+      (gs && gs.scene.isActive()
+        ? ' score=' + Math.floor(gs.score || 0) +
+          ' dist=' + Math.floor(gs.distance || 0) +
+          ' lives=' + gs.lives +
+          ' over=' + gs.isOver +
+          ' paused=' + gs.isPaused +
+          ' enemies=' + (gs.enemies ? gs.enemies.countActive(true) : -1)
+        : '');
+    document.title = 'DBG ' + info;
+    const box = document.getElementById('js-errors');
+    if (box) box.setAttribute('data-debug', info);
+  }, 250);
+}
+
+// Разблокировка звука по первому взаимодействию (требование Safari/iOS)
+const unlockOnce = () => {
+  Sfx.unlock();
+  window.removeEventListener('pointerdown', unlockOnce);
+  window.removeEventListener('keydown', unlockOnce);
+};
+window.addEventListener('pointerdown', unlockOnce);
+window.addEventListener('keydown', unlockOnce);
+
+// Останавливаем контекстное меню по правой кнопке и долгому тапу
+window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// При уходе со вкладки ставим игру на паузу
+document.addEventListener('visibilitychange', () => {
+  const active = game.scene.getScenes(true).map((s) => s.scene.key);
+  if (document.hidden && active.includes('Game')) {
+    const gameScene = game.scene.getScene('Game');
+    if (gameScene && gameScene.setPaused) gameScene.setPaused(true);
+  }
+});

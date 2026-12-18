@@ -1,0 +1,141 @@
+// Главное меню.
+
+class MenuScene extends Phaser.Scene {
+  constructor() {
+    super('Menu');
+  }
+
+  create() {
+    this.background = new Background(this);
+    addScreenFx(this, { vignetteAlpha: 0.8 });
+
+    const cx = GAME_WIDTH / 2;
+
+    // Лёгкая виньетка для читаемости текста
+    this.add
+      .rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x02040a, 0.45)
+      .setOrigin(0, 0)
+      .setDepth(-5);
+
+    // Заголовок
+    const title = makeText(this, cx, 120, 'STAR RUNNER', 64, '#ffd27a', 'center')
+      .setOrigin(0.5)
+      .setDepth(10)
+      .setShadow(0, 0, '#ff8a00', 20, true, true);
+
+    makeText(this, cx, 172, 'БОЕВОЙ ПРОТОКОЛ // КОЛОНИАЛЬНАЯ ПЕХОТА', 13, '#8a9a84', 'center')
+      .setOrigin(0.5)
+      .setDepth(10);
+
+    // Небольшое парение заголовка
+    this.tweens.add({
+      targets: title,
+      y: 108,
+      duration: 2400,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+
+    // Мягкое свечение вокруг корабля — как в игре
+    this.menuGlow = this.add
+      .image(cx, 250, 'glow')
+      .setDepth(7)
+      .setScale(1.1)
+      .setTint(CFG.colors.ship)
+      .setAlpha(0.5)
+      .setBlendMode(Phaser.BlendModes.ADD);
+
+    // Текстуры в 2x: визуальный масштаб 1.15 делится на texScale
+    const shipVis = 1.15 / CFG.art.texScale;
+    this.menuShip = this.add.image(cx, 250, 'ship').setDepth(9).setScale(shipVis);
+    this.flame = this.add
+      .image(cx + CFG.art.flameOffsetX * 1.15, 250, 'flame')
+      .setOrigin(1, 0.5)
+      .setDepth(8)
+      .setScale(1.1 / CFG.art.texScale);
+    this.tweens.add({
+      targets: this.flame,
+      scaleX: { from: 0.85 / CFG.art.texScale, to: 1.35 / CFG.art.texScale },
+      alpha: { from: 0.7, to: 1 },
+      duration: 110,
+      yoyo: true,
+      repeat: -1
+    });
+
+    // Кнопки
+    makeButton(this, cx, 340, 'ИГРАТЬ', () => this.startGame(), 260, 60);
+    makeButton(this, cx - 106, 402, 'РЕКОРДЫ', () => this.scene.start('Records'), 196, 44);
+    this.fxButton = makeButton(this, cx + 106, 402, this.fxLabel(), () => this.toggleFx(), 196, 44);
+    this.soundButton = makeButton(this, cx - 106, 452, this.soundLabel(), () => this.toggleSound(), 196, 38);
+    this.ambientButton = makeButton(this, cx + 106, 452, this.ambientLabel(), () => this.toggleAmbient(), 196, 38);
+
+    // Рекорд
+    const best = Storage.getBest();
+    makeText(this, cx, 498, best > 0 ? 'Лучший результат: ' + best : 'Рекордов пока нет', 16, '#9bff4d', 'center').setOrigin(0.5);
+
+    // Подсказка по управлению
+    const hint = this.isTouch()
+      ? 'Левая часть экрана - джойстик, тап справа - стрельба'
+      : 'WASD / стрелки - движение, мышь или пробел - стрельба';
+    makeText(this, cx, 30, hint, 13, '#7d8a76', 'center').setOrigin(0.5);
+
+    // Enter/пробел стартуют игру
+    this.input.keyboard.on('keydown-ENTER', () => this.startGame());
+    this.input.on('pointerdown', () => Sfx.unlock());
+
+    this.cameras.main.fadeIn(350, 0, 0, 0);
+  }
+
+  isTouch() {
+    return this.sys.game.device.input.touch;
+  }
+
+  soundLabel() {
+    return Sfx.enabled ? 'ЗВУК: ВКЛ' : 'ЗВУК: ВЫКЛ';
+  }
+
+  ambientLabel() {
+    return Sfx.ambientEnabled ? 'ЭМБИЕНТ: ВКЛ' : 'ЭМБИЕНТ: ВЫКЛ';
+  }
+
+  fxLabel() {
+    return Storage.getSettings().fx ? 'ГРАФИКА: ВЫСОКАЯ' : 'ГРАФИКА: ОБЫЧНАЯ';
+  }
+
+  toggleFx() {
+    const on = !Storage.getSettings().fx;
+    Storage.setFx(on);
+    // Шейдерные планеты создаются при старте сцены — перезапускаем меню
+    window.__fxOff = !on;
+    this.scene.restart();
+  }
+
+  toggleSound() {
+    Sfx.toggle();
+    // Перерисовываем подпись кнопки
+    const caption = this.soundButton.list.find((c) => c.type === 'Text');
+    if (caption) caption.setText(this.soundLabel());
+  }
+
+  toggleAmbient() {
+    Sfx.toggleAmbient();
+    const caption = this.ambientButton.list.find((c) => c.type === 'Text');
+    if (caption) caption.setText(this.ambientLabel());
+  }
+
+  startGame() {
+    Sfx.unlock();
+    this.cameras.main.fadeOut(220, 0, 0, 0);
+    this.cameras.main.once('camerafadeoutcomplete', () => this.scene.start('Game'));
+  }
+
+  update(time, delta) {
+    // Фон живёт своей жизнью
+    this.background.update(delta, CFG.world.speedStart);
+    const shipY = 250 + Math.sin(time / 600) * 8;
+    this.menuShip.y = shipY;
+    this.menuGlow.y = shipY;
+    this.flame.y = shipY;
+  }
+}

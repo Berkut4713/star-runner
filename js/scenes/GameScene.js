@@ -1,0 +1,1533 @@
+// Основная игровая сцена: раннер с авто-прокруткой мира вправо.
+
+class GameScene extends Phaser.Scene {
+  constructor() {
+    super('Game');
+  }
+
+  create() {
+    // --- Состояние игры ---
+    this.score = 0;
+    this.distance = 0; // в метрах (условных)
+    this.kills = 0;
+    this.lives = CFG.player.lives;
+    this.shield = 0; // миллисекунды действия щита
+    this.rapid = 0; // миллисекунды действия скорострельности
+    this.weapon = 'default'; // текущее оружие из бонуса
+    this.weaponUntil = 0; // до какого времени оно действует
+    this.worldSpeed = CFG.world.speedStart;
+    this.elapsed = 0;
+    this.nextEnemyAt = CFG.spawn.enemyStartMs;
+    this.nextPickupAt = Phaser.Math.Between(CFG.spawn.pickupMinMs, CFG.spawn.pickupMaxMs);
+    this.lastShot = 0;
+    this.isOver = false;
+    this.isPaused = false;
+
+    // Отладочный режим: index.html#game-auto включает автопилот
+    // (нужен для проверки геймплея в headless-браузере)
+    this.autoPlay = (window.location.hash || '').indexOf('auto') >= 0;
+
+    // --- Фон ---
+    this.background = new Background(this);
+
+    // Скан-линии и виньетка: вид бортового терминала
+    this.screenFx = addScreenFx(this);
+
+    // Фоновый гул корабля (если звук включён в настройках)
+    this.trackerAt = 0;
+    Sfx.ambientStart();
+    Sfx.thrustStart();
+
+    // --- Физика: своя аркада без столкновений с миром ---
+    this.physics.world.setBounds(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+    // --- Группы объектов ---
+    this.bullets = this.physics.add.group({ classType: Phaser.Physics.Arcade.Image, maxSize: 64 });
+    this.enemyBullets = this.physics.add.group({ classType: Phaser.Physics.Arcade.Image, maxSize: 48 });
+    this.enemies = this.physics.add.group();
+    this.pickups = this.physics.add.group();
+
+    // --- Игрок ---
+    // Текстуры рисуются в CFG.art.texScale раз крупнее (2x), спрайт показываем
+    // с обратным масштабом: детализация выше, размеры в мире те же.
+    this.texScale = CFG.art.texScale;
+    this.player = this.physics.add
+      .image(CFG.player.baseX, GAME_HEIGHT / 2, 'ship')
+      .setScale(1 / this.texScale)
+      .setDepth(20);
+    // Хитбокс — небольшой круг в центре корабля (координаты внутри текстуры).
+    // Намеренно меньше самого спрайта: так игра прощает краевые касания.
+    // Хитбокс задаётся в пикселях текстуры (2x), поэтому умножаем на texScale
+    this.player.setCircle(
+      CFG.player.radius * this.texScale,
+      (CFG.art.shipWidth / 2 - CFG.player.radius) * this.texScale,
+      (CFG.art.shipHeight / 2 - CFG.player.radius) * this.texScale
+    );
+    this.player.body.setCollideWorldBounds(true);
+
+    // Мягкое свечение вокруг корабля — отдельный круглый спрайт,
+    // а не пятно внутри текстуры (иначе получался квадрат)
+    this.playerGlow = this.add
+      .image(this.player.x, this.player.y, 'glow')
+      .setDepth(18)
+      .setScale(0.95)
+      .setTint(CFG.colors.ship)
+      .setAlpha(0.55)
+      .setBlendMode(Phaser.BlendModes.ADD);
+
+    // Пламя двигателей (движется вместе с кораблём, крепится к соплам)
+    this.flame = this.add
+      .image(this.player.x + CFG.art.flameOffsetX, this.player.y, 'flame')
+      .setOrigin(1, 0.5)
+      .setScale(1 / this.texScale)
+      .setDepth(19);
+    this.tweens.add({
+      targets: this.flame,
+      scaleX: { from: 0.7 / this.texScale, to: 1.4 / this.texScale },
+      alpha: { from: 0.65, to: 1 },
+      duration: 90,
+      yoyo: true,
+      repeat: -1
+    });
+
+    // Круг-индикатор щита
+    this.shieldRing = this.add
+      .circle(this.player.x, this.player.y, CFG.player.radius + 12, 0x6effc0, 0.12)
+      .setStrokeStyle(2, CFG.colors.shield, 0.85)
+      .setDepth(21)
+      .setVisible(false);
+
+    // --- Управление ---
+    this.controls = new Controls(this);
+    // Игровая сцена доступна управлению для подсказки прицела по пробелу
+    this.input.keyboard && this.input.keyboard.on('keydown-ESC', () => this.togglePause());
+    this.input.keyboard && this.input.keyboard.on('keydown-P', () => this.togglePause());
+
+    // --- Столкновения ---
+    this.physics.add.overlap(this.bullets, this.enemies, this.onBulletHitEnemy, null, this);
+    this.physics.add.overlap(this.player, this.enemies, this.onPlayerHitEnemy, null, this);
+    this.physics.add.overlap(this.player, this.enemyBullets, this.onPlayerHitBullet, null, this);
+    this.physics.add.overlap(this.player, this.pickups, this.onPickup, null, this);
+
+    // --- HUD ---
+    this.buildHud();
+
+    // --- Кнопка паузы (нужна на телефоне) ---
+    makePanel(this, GAME_WIDTH - 56, 10, 44, 32, { cut: 8 })
+      .setScrollFactor(0)
+      .setDepth(79);
+    this.pauseButton = this.add
+      .text(GAME_WIDTH - 34, 15, 'II', {
+        fontFamily: CFG.ui.font,
+        fontSize: '19px',
+        color: '#ffb000'
+      })
+      .setOrigin(0.5, 0)
+      .setScrollFactor(0)
+      .setDepth(80)
+      .setInteractive({ useHandCursor: true });
+    this.pauseButton.on('pointerdown', (p, x, y, event) => {
+      // Останавливаем распространение, чтобы не сработала стрельба
+      event.stopPropagation();
+      this.togglePause();
+    });
+
+    // --- Пауза при уходе со вкладки/сворачивании ---
+    this._onVisibility = () => {
+      if (document.hidden && !this.isOver) this.setPaused(true);
+    };
+    document.addEventListener('visibilitychange', this._onVisibility);
+    this.events.once('shutdown', () => {
+      document.removeEventListener('visibilitychange', this._onVisibility);
+      Sfx.ambientStop();
+      Sfx.thrustStop();
+    });
+
+    // Стартовая анимация камеры
+    this.cameras.main.fadeIn(300, 0, 0, 0);
+  }
+
+  // --- HUD: бортовой терминал колониальной пехоты ---
+  buildHud() {
+    const labelStyle = {
+      fontFamily: CFG.ui.font,
+      fontSize: '10px',
+      color: '#7d8a76',
+      letterSpacing: 2
+    };
+
+    // Плашка слева сверху: скошенные углы и янтарные засечки
+    makePanel(this, 12, 8, 252, 56, { cut: 10 })
+      .setDepth(79)
+      .setScrollFactor(0);
+
+    this.scoreText = this.add
+      .text(28, 17, '0', {
+        fontFamily: CFG.ui.font,
+        fontSize: '24px',
+        color: '#ffd27a'
+      })
+      .setDepth(80)
+      .setScrollFactor(0);
+
+    this.add.text(28, 45, 'ОЧКИ', labelStyle).setDepth(80).setScrollFactor(0);
+
+    this.distText = this.add
+      .text(148, 17, '0 м', {
+        fontFamily: CFG.ui.font,
+        fontSize: '24px',
+        color: '#9bff4d'
+      })
+      .setDepth(80)
+      .setScrollFactor(0);
+
+    this.add.text(148, 45, 'ДИСТАНЦИЯ', labelStyle).setDepth(80).setScrollFactor(0);
+
+    // Рекорд в правом углу: короткая служебная строка
+    // Строка текущего оружия из бонуса
+    this.weaponText = this.add
+      .text(124, GAME_HEIGHT - 38, '', {
+        fontFamily: CFG.ui.font,
+        fontSize: '13px',
+        color: '#ffd27a'
+      })
+      .setDepth(80)
+      .setScrollFactor(0);
+
+    this.bestText = this.add
+      .text(GAME_WIDTH - 70, 20, 'РЕКОРД ' + Storage.getBest(), {
+        fontFamily: CFG.ui.font,
+        fontSize: '12px',
+        color: '#8a9a84'
+      })
+      .setOrigin(1, 0)
+      .setDepth(80)
+      .setScrollFactor(0);
+
+    // Иконки жизней в плашке слева снизу
+    makePanel(this, 12, GAME_HEIGHT - 46, 104, 34, { cut: 8 })
+      .setDepth(79)
+      .setScrollFactor(0);
+
+    this.lifeIcons = [];
+    for (let i = 0; i < CFG.player.lives; i++) {
+      const icon = this.add
+        .image(36 + i * 28, GAME_HEIGHT - 29, 'life')
+        .setTint(CFG.colors.accent)
+        .setDepth(80)
+        .setScrollFactor(0)
+        .setScale(1);
+      this.lifeIcons.push(icon);
+    }
+  }
+
+  updateHud() {
+    this.scoreText.setText(String(Math.floor(this.score)));
+    this.distText.setText(Math.floor(this.distance) + ' м');
+
+    // Название оружия и остаток времени
+    if (this.weapon === 'default') {
+      this.weaponText.setText('');
+    } else {
+      const names = { spread: 'ВЕЕР', homing: 'САМОНАВЕДЕНИЕ', orb: 'ПЛАЗМА' };
+      const left = Math.max(0, (this.weaponUntil - this.time.now) / 1000);
+      this.weaponText.setText((names[this.weapon] || '') + '  ' + Math.ceil(left) + 'с');
+    }
+    this.lifeIcons.forEach((icon, i) => {
+      const alive = i < this.lives;
+      icon.setVisible(true);
+      // Потерянные жизни остаются тусклыми, чтобы место не «дёргалось»
+      icon.setAlpha(alive ? 1 : 0.18);
+      icon.setTint(alive ? CFG.colors.accent : 0x3a4438);
+    });
+  }
+
+  // Если шейдерные планеты слишком дорогие для устройства — тихо
+  // возвращаем обычные canvas-планеты и больше не включаем шейдеры
+  checkFxBudget() {
+    if (window.__fxOff) return;
+    if (!this.background || !this.background.useShaders) return;
+    if (this.elapsed < 5) return;
+    if (this.game.loop.actualFps < 45) {
+      window.__fxOff = true;
+      this.background.downgrade();
+    }
+  }
+
+  // --- Основной цикл ---
+  update(time, delta) {
+    if (this.isPaused || this.isOver) return;
+
+    // Ограничиваем delta, чтобы после сворачивания окна мир не "прыгал"
+    const dt = Math.min(delta, 50) / 1000;
+    this.elapsed += dt;
+
+    // Разгон мира
+    this.worldSpeed = Math.min(CFG.world.speedMax, this.worldSpeed + CFG.world.speedGrow * dt);
+
+    // Дистанция и очки за выживание
+    const travelled = this.worldSpeed * dt;
+    this.distance += travelled / CFG.score.distanceDivider;
+    // За каждый пройденный «метр» даём 1 очко
+    this.score += travelled / CFG.score.distanceDivider;
+
+    this.background.update(delta, this.worldSpeed);
+
+    this.updatePlayer(dt);
+    this.updateSpawns(dt);
+    this.updateEntities(dt);
+    this.updateTimers(delta);
+    this.updateTracker();
+    this.checkFxBudget();
+    this.updateHud();
+  }
+
+  // Motion tracker: пинг тем чаще и громче, чем ближе ксеноморф.
+  // Пока врагов нет — редкий спокойный фон.
+  updateTracker() {
+    if (this.time.now < this.trackerAt) return;
+
+    let nearest = Infinity;
+    this.enemies.getChildren().forEach((e) => {
+      if (!e.active) return;
+      const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, e.x, e.y);
+      if (d < nearest) nearest = d;
+    });
+
+    // Эмбиент мог не запуститься до разблокировки звука — пробуем снова
+    if (!Sfx._ambient) Sfx.ambientStart();
+
+    // 1 у самого борта, 0 — далеко за экраном
+    const proximity = nearest === Infinity ? 0 : Phaser.Math.Clamp(1 - nearest / 560, 0, 1);
+    Sfx.tracker(proximity);
+    this.trackerAt = this.time.now + 1500 - proximity * 1000;
+  }
+
+  // Движение игрока и стрельба
+  updatePlayer(dt) {
+    this.controls.update();
+
+    // Автопилот для отладки: постоянно стреляет и слегка рыскает по вертикали
+    if (this.autoPlay) {
+      this.controls.firing = true;
+      this.controls.aimX = GAME_WIDTH;
+      this.controls.aimY = this.player.y;
+      this.controls.vy = Math.sin(this.elapsed * 1.7) * 0.8;
+      this.controls.vx = Math.sin(this.elapsed * 0.6) * 0.25;
+    }
+
+    const speed = CFG.player.speed;
+    this.player.x = Phaser.Math.Clamp(this.player.x + this.controls.vx * speed * dt, CFG.player.minX, CFG.player.maxX);
+    this.player.y = Phaser.Math.Clamp(this.player.y + this.controls.vy * speed * dt, CFG.player.minY, CFG.player.maxY);
+
+    // Лёгкий крен корабля при движении по вертикали
+    this.player.rotation = Phaser.Math.Linear(this.player.rotation, this.controls.vy * 0.22, 0.2);
+
+    // Пламя крепится к соплам и учитывает крен корабля
+    const flameX = this.player.x + CFG.art.flameOffsetX * Math.cos(this.player.rotation);
+    const flameY = this.player.y + CFG.art.flameOffsetX * Math.sin(this.player.rotation);
+    this.flame.setPosition(flameX, flameY).setRotation(this.player.rotation);
+
+    // Свечение следует за кораблём и пульсирует
+    if (this.playerGlow) {
+      this.playerGlow.setPosition(this.player.x, this.player.y);
+      this.playerGlow.setVisible(this.player.visible);
+    }
+
+    this.shieldRing.setPosition(this.player.x, this.player.y);
+    this.shieldRing.setVisible(this.shield > 0);
+
+    // Гул двигателя: чем быстрее мир и резче манёвр, тем выше и громче сопла.
+    // Панорама ведёт звук за кораблём по вертикали.
+    const speedNorm = (this.worldSpeed - CFG.world.speedStart) /
+      Math.max(1, CFG.world.speedMax - CFG.world.speedStart);
+    const moveNorm = Math.min(1, Math.abs(this.controls.vy) + Math.abs(this.controls.vx) * 0.4);
+    const pan = ((this.player.y - GAME_HEIGHT / 2) / (GAME_HEIGHT / 2)) * 0.6;
+    // Если AudioContext появился позже первого кадра — запускаем гул сейчас
+    if (!Sfx._thrust) Sfx.thrustStart();
+    Sfx.thrustSet(0.2 + speedNorm * 0.45 + moveNorm * 0.4, pan, this.controls.vx, this.controls.vy);
+
+    // Дымный след двигателя: спокойный, редкий, чтобы не зашумлять экран
+    this.trailTimer = (this.trailTimer || 0) + dt * 1000;
+    if (this.trailTimer > 55) {
+      this.trailTimer = 0;
+      this.spawnThrusterPuff(flameX, flameY);
+    }
+
+    // Стрельба
+    if (this.controls.firing) {
+      this.tryShoot();
+    }
+  }
+
+  // Одиночный выхлоп двигателя: маленькое затухающее облачко
+  spawnThrusterPuff(x, y) {
+    const puff = this.add
+      .image(x, y, 'spark')
+      .setDepth(17)
+      .setScale(Phaser.Math.FloatBetween(0.5, 0.9))
+      .setTint(Phaser.Math.RND.pick([CFG.colors.flame, CFG.colors.accentWarm, CFG.colors.flameCore]))
+      .setAlpha(0.55)
+      .setBlendMode(Phaser.BlendModes.ADD);
+
+    this.tweens.add({
+      targets: puff,
+      x: x - Phaser.Math.Between(18, 34),
+      y: y + Phaser.Math.Between(-5, 5),
+      alpha: 0,
+      scale: 0.2,
+      duration: Phaser.Math.Between(220, 340),
+      onComplete: () => puff.destroy()
+    });
+  }
+
+  tryShoot() {
+    const now = this.time.now;
+    let cooldown = this.rapid > 0 ? CFG.bullet.rapidCooldown : CFG.bullet.cooldown;
+    if (this.weapon === 'spread') cooldown = CFG.weapon.spreadCooldown;
+    else if (this.weapon === 'homing') cooldown = CFG.weapon.homingCooldown;
+    else if (this.weapon === 'orb') cooldown = CFG.weapon.orbCooldown;
+    if (now - this.lastShot < cooldown) return;
+    this.lastShot = now;
+
+    const aim = this.controls.getAimVector(this.player.x, this.player.y);
+    const baseAngle = Math.atan2(aim.y, aim.x);
+    // Точка вылета — нос корабля
+    const nose = CFG.art.shipWidth / 2 - 4;
+    const startX = this.player.x + aim.x * nose;
+    const startY = this.player.y + aim.y * nose;
+
+    if (this.weapon === 'spread') {
+      // Веер: три снаряда расходятся
+      const spread = CFG.weapon.spreadAngle;
+      [-spread, 0, spread].forEach((off) => {
+        this.fireBullet(startX, startY, baseAngle + off, 'bullet', {});
+      });
+      Sfx.shoot('spread');
+    } else if (this.weapon === 'homing') {
+      this.fireBullet(startX, startY, baseAngle, 'bullet-homing', {
+        kind: 'homing',
+        speed: CFG.weapon.homingSpeed
+      });
+      Sfx.shoot('homing');
+    } else if (this.weapon === 'orb') {
+      this.fireBullet(startX, startY, baseAngle, 'bullet-orb', {
+        kind: 'orb',
+        speed: CFG.weapon.orbSpeed,
+        damage: CFG.weapon.orbDamage
+      });
+      Sfx.shoot('orb');
+    } else {
+      this.fireBullet(startX, startY, baseAngle, 'bullet', {});
+      Sfx.shoot('default');
+    }
+
+    // Вспышка на дуле: короткая и неяркая, чтобы не слепить в серии выстрелов
+    const flash = this.add
+      .image(startX, startY, 'spark')
+      .setDepth(16)
+      .setScale(this.weapon === 'orb' ? 1.6 : 1.1)
+      .setAlpha(0.75)
+      .setTint(CFG.colors.bullet)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({
+      targets: flash,
+      alpha: 0,
+      scale: this.weapon === 'orb' ? 3 : 2.2,
+      duration: 130,
+      onComplete: () => flash.destroy()
+    });
+  }
+
+  // Один снаряд: тип, скорость, урон и разброс задаются снаружи
+  fireBullet(x, y, angle, key, opts) {
+    const o = opts || {};
+    const bullet = this.bullets.get(x, y, key);
+    if (!bullet) return null;
+
+    const speed = o.speed || CFG.bullet.speed;
+    let fireAngle = angle;
+    // Небольшой разброс при скорострельности (кроме плазмы)
+    if (this.rapid > 0 && o.kind !== 'orb') {
+      fireAngle += Phaser.Math.FloatBetween(-0.07, 0.07);
+    }
+
+    bullet.setActive(true).setVisible(true).setDepth(15);
+    bullet.body.reset(x, y);
+    bullet.setRotation(fireAngle);
+    bullet.setVelocity(Math.cos(fireAngle) * speed, Math.sin(fireAngle) * speed);
+    bullet.setData('kind', o.kind || 'default');
+    bullet.setData('damage', o.damage || 1);
+
+    if (o.kind === 'orb') {
+      bullet.setSize(26, 26);
+      bullet.setScale(1.15);
+    } else if (o.kind === 'homing') {
+      bullet.setSize(16, 16);
+      bullet.setScale(1);
+    } else {
+      bullet.setSize(18, 10);
+      bullet.setScale(1);
+    }
+    return bullet;
+  }
+
+  // --- Появление врагов и бонусов ---
+  updateSpawns(dt) {
+    this.nextEnemyAt -= dt * 1000;
+    if (this.nextEnemyAt <= 0) {
+      this.spawnEnemy();
+      // Чем дольше играем, тем чаще враги
+      const progress = Math.min(1, this.elapsed / 90);
+      const min = Phaser.Math.Linear(CFG.spawn.enemyMaxDelayMs, CFG.spawn.enemyMinDelayMs, progress);
+      const max = min + 320;
+      this.nextEnemyAt = Phaser.Math.Between(min, max);
+    }
+
+    this.nextPickupAt -= dt * 1000;
+    if (this.nextPickupAt <= 0) {
+      this.spawnPickup();
+      this.nextPickupAt = Phaser.Math.Between(CFG.spawn.pickupMinMs, CFG.spawn.pickupMaxMs);
+    }
+  }
+
+  spawnEnemy() {
+    // После 20 секунд появляются сидячие твари (полипы), после 45 — чаще
+    const polypChance = this.elapsed < 20 ? 0 : Math.min(0.45, (this.elapsed - 20) / 120);
+    const isPolyp = Math.random() < polypChance;
+
+    // Вариант окраса: тёмный, чуть светлее с полосами или холодный с крапиной
+    const variant = Phaser.Math.Between(0, Art.ALIEN_SKIN_COUNT - 1);
+    const skin = Art.ALIEN_SKINS[variant];
+    const suffix = skin.key;
+
+    // Сидячая тварь: три стиля — анемон, медуза, цветок-рот
+    const pStyle = isPolyp ? Phaser.Math.RND.pick(Art.POLYP_STYLES) : null;
+
+    const y = Phaser.Math.Between(60, GAME_HEIGHT - 60);
+    const key = isPolyp ? 'polyp-' + pStyle.key + suffix : 'drone' + suffix;
+    const enemy = this.enemies.create(GAME_WIDTH + 60, y, key);
+
+    // Крупнее на экране — страшнее. Плюс у каждой твари свой размер.
+    // Масштаб спрайта учитывает разрешение текстуры.
+    const vis = CFG.art.alienScale / this.texScale;
+    const sizeFactor = isPolyp
+      ? Phaser.Math.FloatBetween(0.95, 1.35)
+      : Phaser.Math.FloatBetween(0.68, 1.38);
+    // Нормированный размер: 0 — самый мелкий, 1 — самый крупный.
+    // Мелкие юркие, крупные медленные.
+    const sizeNorm = isPolyp
+      ? (sizeFactor - 0.95) / 0.4
+      : (sizeFactor - 0.68) / 0.7;
+    const sc = vis * sizeFactor;
+    const behavior = isPolyp
+      ? 'sessile'
+      : Phaser.Math.RND.pick(['weave', 'dive', 'zigzag', 'lunge']);
+
+    enemy.setDepth(18).setScale(sc);
+    enemy.body.setAllowGravity(false);
+    enemy.setData('hp', isPolyp ? 4 : 1);
+    enemy.setData('type', isPolyp ? 'polyp' : 'drone');
+    enemy.setData('style', pStyle ? pStyle.key : null);
+    enemy.setData('skin', variant);
+    enemy.setData('sizeFactor', sizeFactor);
+    enemy.setData('behavior', behavior);
+    enemy.setData('baseY', y);
+    enemy.setData('phase', Math.random() * Math.PI * 2);
+    enemy.setData('nextShot', this.time.now + Phaser.Math.Between(1100, 2800));
+
+    // k — сколько пикселей мира приходится на логический пиксель текстуры
+    const k = CFG.art.alienScale * sizeFactor;
+
+    // Навесные спрайты (челюсть, щупальца): плавно появляются вместе с телом
+    const extra = [];
+
+    if (isPolyp) {
+      // Хитбокс — только по телу: щупальца декоративные
+      const r = (20 * sizeFactor) / sc;
+      enemy.setCircle(
+        r,
+        (pStyle.w * this.texScale) / 2 - r,
+        (pStyle.h * this.texScale) / 2 - r
+      );
+      // Сидячая тварь: медленный дрейф с миром, без маневров
+      const polyBase = Phaser.Math.Linear(0.55, 0.34, sizeNorm);
+      enemy.setVelocityX(-this.worldSpeed * polyBase);
+      enemy.setData('baseVx', polyBase);
+      enemy.setData('canShoot', true);
+      // Кислота вылетает из центрального рта
+      enemy.setData('muzzle', pStyle.muzzle * sizeFactor);
+
+      // Тело медленно «дышит»: полип пульсирует, как живой
+      this.tweens.add({
+        targets: enemy,
+        scaleX: { from: sc, to: sc * 1.03 },
+        scaleY: { from: sc, to: sc * 0.96 },
+        duration: Phaser.Math.Between(1600, 2400),
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut'
+      });
+    } else {
+      const r = (13 * sizeFactor) / sc;
+      enemy.setCircle(
+        r,
+        (CFG.art.droneWidth * this.texScale) / 2 - r,
+        (CFG.art.droneHeight * this.texScale) / 2 - r
+      );
+      const droneBase = Phaser.Math.Linear(1.9, 1.0, sizeNorm);
+      enemy.setVelocityX(-this.worldSpeed * droneBase);
+      enemy.setData('baseVx', droneBase);
+
+      // Нижняя челюсть — отдельный спрайт: пасть открывается поворотом
+      // вокруг шарнира. В закрытом виде она полностью накрывает полость рта.
+      const jawCfg = Art.JAW.drone;
+      const jaw = this.add
+        .image(enemy.x, enemy.y, 'drone-jaw' + suffix)
+        .setOrigin(jawCfg.hx / jawCfg.w, jawCfg.hy / jawCfg.h)
+        .setScale(sc)
+        .setDepth(18.8);
+      enemy.setData('jaw', jaw);
+      enemy.setData('jawOpen', 0);
+      enemy.setData('jawFreq', Phaser.Math.FloatBetween(1.4, 2.4));
+      enemy.setData('jawPhase', Math.random() * Math.PI * 2);
+      enemy.setData('jawSnarl', 0);
+      extra.push(jaw);
+    }
+
+    // Кислотное свечение позади врага — читаемость тёмного хитина.
+    // Цвет свечения свой у каждого окраса, яркость пульсирует.
+    const glowScale = (isPolyp ? 0.8 : 0.45) * sizeFactor;
+    const glow = this.add
+      .image(enemy.x, enemy.y, 'glow')
+      .setDepth(17)
+      .setTint(skin.glow)
+      .setAlpha(isPolyp ? 0.3 : 0.22)
+      .setScale(glowScale)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    enemy.setData('glow', glow);
+    this.tweens.add({
+      targets: glow,
+      alpha: { from: isPolyp ? 0.18 : 0.12, to: isPolyp ? 0.45 : 0.32 },
+      scale: { from: glowScale * 0.85, to: glowScale * 1.18 },
+      duration: Phaser.Math.Between(820, 1150),
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+
+    if (isPolyp) {
+      // Щупальца: цепочки спрайтов вокруг тела. У цветка — одиночные лепестки.
+      const tentKey = 'polyp-' + pStyle.key + '-tent' + suffix;
+      const tents = [];
+      for (let i = 0; i < pStyle.tent; i++) {
+        let ax;
+        let ay;
+        let base;
+        if (pStyle.anchor === 'rim') {
+          // Медуза: нити свисают с нижней кромки купола
+          const t = pStyle.tent === 1 ? 0.5 : i / (pStyle.tent - 1);
+          ax = (t - 0.5) * 2 * pStyle.ax;
+          ay = pStyle.ay;
+          base = Math.PI / 2 - (t - 0.5) * (pStyle.spread || 0);
+        } else {
+          // Анемон и цветок: щупальца/лепестки по кругу
+          const a = (i / pStyle.tent) * Math.PI * 2 + pStyle.rot;
+          ax = Math.cos(a) * pStyle.ax;
+          ay = Math.sin(a) * pStyle.ay;
+          base = a + pStyle.base;
+        }
+        // Глубина: нижние щупальца перед телом, верхние — за ним
+        const depth = pStyle.key === 'c' ? 18.4 : (ay >= 0 ? 18.35 : 17.6);
+        const segs = [];
+        for (let s = 0; s < pStyle.segs; s++) {
+          const seg = this.add
+            .image(enemy.x, enemy.y, tentKey)
+            .setScale(sc * pStyle.segScale * (1 - s * 0.12))
+            .setDepth(depth - s * 0.01)
+            .setOrigin(0.06, 0.5);
+          segs.push(seg);
+          extra.push(seg);
+        }
+        tents.push({
+          segs: segs,
+          ox: ax * k,
+          oy: ay * k,
+          base: base,
+          freq: Phaser.Math.FloatBetween(0.55, 1.25),
+          amp: Phaser.Math.FloatBetween(0.14, 0.3),
+          phase: Math.random() * Math.PI * 2
+        });
+      }
+      enemy.setData('tents', tents);
+      enemy.setData('bodyFreq', Phaser.Math.FloatBetween(0.7, 1.3));
+      enemy.setData('bodyAmp', Phaser.Math.FloatBetween(0.008, 0.02));
+      enemy.setData('bobAmp', Phaser.Math.FloatBetween(4, 9));
+    } else {
+      // Хвост-хлыст бегуна: четыре сегмента с бегущей волной
+      const tailOx = 16 * k;
+      const tailOy = 2 * k;
+      const segKeys = ['drone-tail-seg', 'drone-tail-seg', 'drone-tail-seg', 'drone-tail-tip'];
+      const segScale = sc * 0.9;
+      const tailSegs = segKeys.map((key, i) =>
+        this.add
+          .image(enemy.x + tailOx, enemy.y + tailOy, key)
+          .setScale(segScale * (i === 0 ? 1.2 : 1 - i * 0.08))
+          .setDepth(17)
+          .setOrigin(0.08, 0.5)
+      );
+      enemy.setData('tailSegs', tailSegs);
+      enemy.setData('tailOx', tailOx);
+      enemy.setData('tailOy', tailOy);
+
+      // Характер хвоста свой у каждой твари. Размах большой — хвост хлещет.
+      enemy.setData('tailFreq', Phaser.Math.FloatBetween(3.6, 6.4));
+      enemy.setData('tailAmp', Phaser.Math.FloatBetween(0.55, 1.05));
+      enemy.setData('tailPhase2', Math.random() * Math.PI * 2);
+      enemy.setData('tailBase', Phaser.Math.FloatBetween(0.25, 0.6));
+
+      // Характер лап и корпуса
+      enemy.setData('limbFreq', Phaser.Math.FloatBetween(3.6, 7.2));
+      enemy.setData('limbAmp', Phaser.Math.FloatBetween(0.22, 0.6));
+      enemy.setData('limbPhase', Math.random() * Math.PI * 2);
+      enemy.setData('bodyFreq', Phaser.Math.FloatBetween(2.0, 3.8));
+      enemy.setData('bodyAmp', Phaser.Math.FloatBetween(0.02, 0.05));
+      enemy.setData('bobAmp', Phaser.Math.FloatBetween(0.6, 1.8));
+
+      // Четыре конечности: две передние по семь элементов и две лапки по четыре
+      const limbSpecs = [
+        { ox: -2, oy: 3, base: 2.1, bendSign: -1, phase: 0, scale: 1.0, segs: 7 },
+        { ox: 8, oy: 5, base: 0.75, bendSign: 1, phase: 2.2, scale: 0.92, segs: 7 },
+        { ox: -4, oy: 7, base: 1.5, bendSign: 1, phase: 1.1, scale: 0.7, segs: 4 },
+        { ox: 5, oy: 7, base: 1.9, bendSign: -1, phase: 3.2, scale: 0.7, segs: 4 }
+      ];
+      const limbsList = limbSpecs.map((spec) => {
+        const keys = new Array(spec.segs - 1).fill('drone-limb-seg');
+        keys.push('drone-limb-claw');
+        const segs = keys.map((key, i) =>
+          this.add
+            .image(enemy.x, enemy.y, key)
+            .setScale(sc * spec.scale * (0.42 - i * 0.012))
+            .setDepth(18.5)
+            .setOrigin(0.08, 0.5)
+        );
+        const isLeg = spec.segs < 7;
+        return {
+          segs: segs,
+          ox: spec.ox * k,
+          oy: spec.oy * k,
+          base: spec.base,
+          freq: isLeg ? Phaser.Math.FloatBetween(5.5, 9.0) : Phaser.Math.FloatBetween(3.4, 7.0),
+          amp: isLeg ? Phaser.Math.FloatBetween(0.22, 0.5) : Phaser.Math.FloatBetween(0.18, 0.5),
+          phase: spec.phase + Math.random() * 0.8,
+          elbow: Phaser.Math.FloatBetween(0.14, 0.38),
+          bendSign: spec.bendSign || 1,
+          elbowPhase: Math.random() * Math.PI * 2
+        };
+      });
+      enemy.setData('limbs', limbsList);
+    }
+
+    // Короткий скрежет при появлении (внутри есть ограничитель частоты)
+    Sfx.screech();
+
+    // Появление: короткий "выезд"
+    enemy.setAlpha(0);
+    extra.forEach((s) => s.setAlpha(0));
+    this.tweens.add({
+      targets: [enemy].concat(extra),
+      alpha: 1,
+      duration: 220
+    });
+  }
+
+  spawnPickup() {
+    // Веса: щит и скорострельность чаще, новое оружие реже
+    const type = Phaser.Math.RND.pick([
+      'shield', 'shield', 'rapid', 'rapid',
+      'spread', 'spread', 'homing', 'orb'
+    ]);
+    const y = Phaser.Math.Between(80, GAME_HEIGHT - 80);
+    const item = this.pickups.create(GAME_WIDTH + 40, y, 'pickup-' + type);
+
+    item.setDepth(17);
+    item.body.setAllowGravity(false);
+    item.setVelocityX(-this.worldSpeed * 0.55);
+    item.setData('type', type);
+    item.setCircle(16, 0, 0);
+
+    // Пульсация и вращение
+    this.tweens.add({
+      targets: item,
+      scale: { from: 0.85, to: 1.15 },
+      duration: 620,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut'
+    });
+    this.tweens.add({ targets: item, rotation: Math.PI * 2, duration: 3200, repeat: -1 });
+  }
+
+  // --- Обновление всех сущностей ---
+  updateEntities(dt) {
+    // Пули игрока: выходим за экран — отключаем, самонаводящиеся доворачиваем
+    this.bullets.getChildren().forEach((b) => {
+      if (!b.active) return;
+      if (b.x < -40 || b.x > GAME_WIDTH + 40 || b.y < -40 || b.y > GAME_HEIGHT + 40) {
+        this.deactivate(b);
+        return;
+      }
+      if (b.getData('kind') === 'homing') this.steerHoming(b, dt);
+      if (b.getData('kind') === 'orb') {
+        b.setScale(1.15 + Math.sin(this.elapsed * 12) * 0.08);
+      }
+    });
+
+    this.enemyBullets.getChildren().forEach((b) => {
+      if (!b.active) return;
+      if (b.x < -40 || b.x > GAME_WIDTH + 40 || b.y < -40 || b.y > GAME_HEIGHT + 40) {
+        this.deactivate(b);
+      }
+    });
+
+    // Враги: синусоидальное покачивание, стрельба танков.
+    // slice() защищает от пропуска элементов при удалении из группы в цикле.
+    this.enemies.getChildren().slice().forEach((e) => {
+      if (!e.active) return;
+
+      const type = e.getData('type');
+      const phase = e.getData('phase') || 0;
+      const behavior = e.getData('behavior') || 'weave';
+      const baseVx = e.getData('baseVx');
+
+      // Каждая тварь двигается по-своему
+      if (type === 'drone') {
+        const baseY = e.getData('baseY');
+        if (behavior === 'dive') {
+          // Плавно тянется к игроку по вертикали — заставляет маневрировать
+          const target = this.player.y + Math.sin(this.elapsed * 2 + phase) * 34;
+          e.y = Phaser.Math.Linear(e.y, Phaser.Math.Clamp(target, 40, GAME_HEIGHT - 40), 0.035);
+        } else if (behavior === 'zigzag') {
+          // Резкий треугольный зигзаг
+          const tri = (Math.asin(Math.sin(this.elapsed * 3.6 + phase)) * 2) / Math.PI;
+          e.y = baseY + tri * 36;
+        } else if (behavior === 'lunge') {
+          // Мелкое покачивание и периодические рывки вперёд
+          e.y = baseY + Math.sin(this.elapsed * 2.2 + phase) * 14;
+        } else {
+          e.y = baseY + Math.sin(this.elapsed * 3 + phase) * 26;
+        }
+        // Мелкая дрожь крыльев/лап — поверх основной траектории
+        e.y += Math.sin(this.elapsed * 9 + phase * 2) * 1.6;
+      } else if (type === 'polyp') {
+        // Сидячая тварь: медленно покачивается на месте, не маневрирует
+        e.y = e.getData('baseY') + Math.sin(this.elapsed * 1.1 + phase) *
+          (e.getData('bobAmp') || 5);
+      }
+
+      // Обновляем скорость врага под текущую скорость мира, чтобы
+      // старые враги не отставали от разогнавшегося фона
+      if (baseVx) {
+        let mult = baseVx;
+        if (behavior === 'lunge') {
+          // Рывок: скорость пульсирует, тварь «бросается» на игрока
+          const burst = Math.max(0, Math.sin(this.elapsed * 1.7 + phase));
+          mult = baseVx * (0.7 + 0.75 * burst);
+        }
+        e.setVelocityX(-this.worldSpeed * mult);
+      }
+
+      // Свечение и хвост следуют за врагом
+      const glow = e.getData('glow');
+      if (glow && glow.active) glow.setPosition(e.x, e.y);
+
+      // «Поток»: при рывке тварь вытягивается, хвост стягивается,
+      // лапы прижимаются к телу.
+      const flow = behavior === 'lunge'
+        ? Math.max(0, Math.sin(this.elapsed * 1.7 + phase))
+        : 0;
+
+      // Хвост-хлыст: по сегментам бежит волна с отставанием
+      const segs = e.getData('tailSegs');
+      if (segs && segs.length && segs[0].active) {
+        const f = (e.getData('tailFreq') || 5) * (behavior === 'lunge' ? 1.5 : 1);
+        const amp = (e.getData('tailAmp') || 0.3) * (1 - 0.6 * flow);
+        const ph2 = e.getData('tailPhase2') || 0;
+        // Крепление хвоста поворачивается вместе с корпусом
+        const tox = e.getData('tailOx') || 20;
+        const toy = e.getData('tailOy') || 3;
+        const trot = e.rotation || 0;
+        let px = e.x + tox * Math.cos(trot) - toy * Math.sin(trot);
+        let py = e.y + tox * Math.sin(trot) + toy * Math.cos(trot);
+        // При ускорении хвост вытягивается назад почти в струну
+        let ang = (e.getData('tailBase') || 0.3) - 0.28 * flow +
+          Math.sin(this.elapsed * f * 0.45 + ph2) * 0.15;
+        for (let i = 0; i < segs.length; i++) {
+          const seg = segs[i];
+          if (!seg.active) continue;
+          seg.setPosition(px, py);
+          seg.setRotation(ang);
+          const len = seg.displayWidth * (i === segs.length - 1 ? 0.68 : 0.82);
+          px += Math.cos(ang) * len;
+          py += Math.sin(ang) * len;
+          // Волна добегает до кончика с задержкой — на конце хлестче
+          ang += Math.sin(this.elapsed * f + ph2 - (i + 1) * 0.85) * amp * (1.05 - i * 0.04);
+        }
+      }
+
+      // Конечности: плечо + предплечье + кисть, изгиб в двух суставах
+      const limbs = e.getData('limbs');
+      if (limbs && limbs.length) {
+        for (let li = 0; li < limbs.length; li++) {
+          const limb = limbs[li];
+          const chain = limb && limb.segs;
+          if (!chain || !chain.length || !chain[0].active) continue;
+          const lrot = e.rotation || 0;
+
+          // Взмах всей конечности
+          const swipe = 0.75 + 0.35 * Math.sin(this.elapsed * 1.15 + limb.phase);
+          let ang = limb.base + lrot + 0.55 * flow +
+            Math.sin(this.elapsed * limb.freq + limb.phase) *
+            limb.amp * (1 - 0.6 * flow) * swipe;
+
+          // Плечо поворачивается вместе с корпусом
+          const lox = limb.ox;
+          const loy = limb.oy;
+          let px = e.x + lox * Math.cos(lrot) - loy * Math.sin(lrot);
+          let py = e.y + lox * Math.sin(lrot) + loy * Math.cos(lrot);
+
+          for (let si = 0; si < chain.length; si++) {
+            const seg = chain[si];
+            if (!seg.active) continue;
+            const isClaw = si === chain.length - 1;
+
+            // Кисть с когтями живёт на своём суставе и шевелится отдельно
+            const wrist = isClaw
+              ? Math.sin(this.elapsed * limb.freq * 1.9 + limb.elbowPhase) *
+                0.35 * (1 - 0.5 * flow)
+              : 0;
+
+            seg.setPosition(px, py);
+            seg.setRotation(ang + wrist);
+            const len = seg.displayWidth * (isClaw ? 0.55 : 0.8);
+            px += Math.cos(ang + wrist) * len;
+            py += Math.sin(ang + wrist) * len;
+
+            // Изгиб в суставе: свой ритм, при ускорении конечность поджимается
+            const bend = limb.elbow *
+              (0.5 + 0.5 * Math.sin(this.elapsed * limb.freq * 1.3 +
+                limb.elbowPhase - si * 0.55)) +
+              0.08 * flow;
+            ang += bend * (1 - 0.08 * si) * 0.55 * (limb.bendSign || 1);
+          }
+        }
+      }
+
+      // Корпус: живое покачивание + наклон вперёд при ускорении
+      const bf = e.getData('bodyFreq') || 2.6;
+      const ba = e.getData('bodyAmp') || 0.05;
+      e.rotation = Math.sin(this.elapsed * bf + phase) * ba +
+        Math.sin(this.elapsed * bf * 0.41 + phase * 1.6) * ba * 0.5 +
+        0.07 * flow;
+
+      // Щупальца сидячих тварей: цепочки качаются, как водоросли
+      const tents = e.getData('tents');
+      if (tents && tents.length) {
+        const trot = e.rotation || 0;
+        const cosB = Math.cos(trot);
+        const sinB = Math.sin(trot);
+        for (let ti = 0; ti < tents.length; ti++) {
+          const tn = tents[ti];
+          const chain = tn.segs;
+          if (!chain || !chain.length || !chain[0].active) continue;
+          let ang = tn.base + trot +
+            Math.sin(this.elapsed * tn.freq + tn.phase) * tn.amp;
+          let px = e.x + tn.ox * cosB - tn.oy * sinB;
+          let py = e.y + tn.ox * sinB + tn.oy * cosB;
+          for (let i = 0; i < chain.length; i++) {
+            const seg = chain[i];
+            if (!seg.active) continue;
+            seg.setPosition(px, py);
+            seg.setRotation(ang);
+            const len = seg.displayWidth * (i === chain.length - 1 ? 0.74 : 0.86);
+            px += Math.cos(ang) * len;
+            py += Math.sin(ang) * len;
+            ang += Math.sin(this.elapsed * tn.freq + tn.phase - (i + 1) * 0.85) *
+              tn.amp * (1 - i * 0.1);
+          }
+        }
+      }
+
+      // Пасть бегуна: нижняя челюсть качается на шарнире относительно головы.
+      // Дыхание, рывок и периодический оскал распахивают пасть.
+      const jaw = e.getData('jaw');
+      if (jaw && jaw.active) {
+        const jawCfg = Art.JAW.drone;
+        const jfreq = e.getData('jawFreq') || 1.8;
+        const jphase = e.getData('jawPhase') || 0;
+
+        let target = 0.06 + 0.05 * Math.sin(this.elapsed * jfreq + jphase);
+        target += flow * 0.5;
+        target += Math.pow(Math.max(0, Math.sin(this.elapsed * 0.9 + jphase)), 8) * 0.35;
+
+        // Оскал от попадания
+        const snarl = e.getData('jawSnarl') || 0;
+        if (snarl > 0) {
+          target = Math.max(target, 0.6);
+          e.setData('jawSnarl', Math.max(0, snarl - dt));
+        }
+
+        // Открывается резче, закрывается мягче — как живая челюсть
+        const openNow = e.getData('jawOpen') || 0;
+        const k = Math.min(1, dt * (target > openNow ? 16 : 9));
+        const open = Phaser.Math.Linear(openNow, target, k);
+        e.setData('jawOpen', open);
+
+        // Мировая точка шарнира: смещение от центра текстуры,
+        // повёрнутое вместе с корпусом
+        const kk = CFG.art.alienScale * (e.getData('sizeFactor') || 1);
+        const ox = (jawCfg.hx - jawCfg.w / 2) * kk;
+        const oy = (jawCfg.hy - jawCfg.h / 2) * kk;
+        const rot = e.rotation || 0;
+        const cosR = Math.cos(rot);
+        const sinR = Math.sin(rot);
+        jaw.setPosition(e.x + ox * cosR - oy * sinR, e.y + ox * sinR + oy * cosR);
+        jaw.setRotation(rot + jawCfg.sign * open);
+      }
+
+      // Враги ушли за левый край — убираем
+      if (e.x < -80) {
+        this.destroyEnemyVisuals(e);
+        e.destroy();
+        return;
+      }
+
+      // Сидячая тварь стреляет, если она на экране
+      if (e.getData('canShoot') && e.x < GAME_WIDTH - 40) {
+        if (this.time.now >= e.getData('nextShot')) {
+          this.enemyShoot(e);
+          e.setData('nextShot', this.time.now + Phaser.Math.Between(1200, 3000));
+        }
+      }
+    });
+
+    // Бонусы за экраном
+    this.pickups.getChildren().slice().forEach((p) => {
+      if (p.active && p.x < -50) p.destroy();
+    });
+  }
+
+  // Доворот самонаводящегося снаряда к ближайшему врагу
+  steerHoming(bullet, dt) {
+    let target = null;
+    let best = Infinity;
+    this.enemies.getChildren().forEach((e) => {
+      if (!e.active) return;
+      const d = Phaser.Math.Distance.Between(bullet.x, bullet.y, e.x, e.y);
+      if (d < best) {
+        best = d;
+        target = e;
+      }
+    });
+    if (!target) return;
+
+    const desired = Math.atan2(target.y - bullet.y, target.x - bullet.x);
+    const turn = CFG.weapon.homingTurn * dt;
+    const next = Phaser.Math.Angle.RotateTo(bullet.rotation, desired, turn);
+    const speed = bullet.body.velocity.length();
+    bullet.setRotation(next);
+    bullet.body.velocity.setToPolar(next, speed);
+  }
+
+  enemyShoot(enemy) {
+    const dx = this.player.x - enemy.x;
+    const dy = this.player.y - enemy.y;
+    const len = Math.sqrt(dx * dx + dy * dy) || 1;
+    // Скорость пули растёт с миром — иначе при стрельбе вправо
+    // (по ходу мира) пуля может зависать на месте
+    const speed = 350 + this.worldSpeed * 0.5;
+
+    // Вылет из пасти: точка смещена в сторону игрока.
+    // У сидячих тварей рот в центре тела, поэтому смещение небольшое.
+    const muzzle = enemy.getData('muzzle') || 20;
+    const spawnX = enemy.x + (dx / len) * muzzle;
+    const spawnY = enemy.y + (dy / len) * muzzle;
+
+    const bullet = this.enemyBullets.get(spawnX, spawnY, 'ebullet');
+    if (!bullet) return;
+    bullet.setActive(true).setVisible(true).setDepth(15);
+    bullet.body.reset(spawnX, spawnY);
+    bullet.setSize(18, 10);
+    // Наследуем скорость врага, чтобы пуля не зависала в воздухе
+    // при стрельбе по ходу движения
+    bullet.setVelocity(
+      (dx / len) * speed + enemy.body.velocity.x,
+      (dy / len) * speed + enemy.body.velocity.y
+    );
+    // Поворот ракетки в направлении полёта
+    bullet.setRotation(Math.atan2(bullet.body.velocity.y, bullet.body.velocity.x));
+
+    Sfx.enemyShoot();
+
+    // Короткая вспышка на дуле, чтобы выстрел был читаемым
+    const flash = this.add
+      .image(spawnX, spawnY, 'glow')
+      .setDepth(16)
+      .setScale(0.25)
+      .setTint(CFG.colors.enemy)
+      .setAlpha(0.7)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({
+      targets: flash,
+      alpha: 0,
+      scale: 0.55,
+      duration: 150,
+      onComplete: () => flash.destroy()
+    });
+  }
+
+  // Убирает «навесные» элементы врага: щупальца, челюсть, хвост, лапы, свечение
+  destroyEnemyVisuals(enemy) {
+    if (!enemy) return;
+    const glow = enemy.getData('glow');
+    if (glow) {
+      if (glow.active) glow.destroy();
+      enemy.setData('glow', null);
+    }
+    const segs = enemy.getData('tailSegs');
+    if (segs) {
+      segs.forEach((seg) => {
+        if (seg && seg.active) seg.destroy();
+      });
+      enemy.setData('tailSegs', null);
+    }
+    const limbs = enemy.getData('limbs');
+    if (limbs) {
+      limbs.forEach((limb) => {
+        const chain = limb && limb.segs ? limb.segs : [limb];
+        chain.forEach((seg) => {
+          if (seg && seg.active) seg.destroy();
+        });
+      });
+      enemy.setData('limbs', null);
+    }
+    const jaws = enemy.getData('jaw');
+    if (jaws) {
+      if (jaws.active) jaws.destroy();
+      enemy.setData('jaw', null);
+    }
+    // Щупальца сидячих тварей
+    const tents = enemy.getData('tents');
+    if (tents) {
+      tents.forEach((tn) => {
+        (tn.segs || []).forEach((seg) => {
+          if (seg && seg.active) seg.destroy();
+        });
+      });
+      enemy.setData('tents', null);
+    }
+  }
+
+  // Таймеры бонусов
+  updateTimers(delta) {
+    if (this.shield > 0) this.shield -= delta;
+    if (this.rapid > 0) this.rapid -= delta;
+    if (this.weapon !== 'default' && this.time.now > this.weaponUntil) {
+      this.weapon = 'default';
+    }
+
+    // Мигание, когда бонус заканчивается
+    if (this.rapid > 0) {
+      const blink = this.rapid < 1500 ? Math.sin(this.time.now / 70) > 0 : true;
+      this.player.setTint(blink ? 0xffe066 : 0xffffff);
+    } else {
+      this.player.clearTint();
+    }
+
+    if (this.shield > 0) {
+      this.shieldRing.setAlpha(0.5 + Math.sin(this.time.now / 160) * 0.3);
+    }
+  }
+
+  // --- Обработчики столкновений ---
+  onBulletHitEnemy(bullet, enemy) {
+    if (!bullet.active || !enemy.active) return;
+
+    const kind = bullet.getData('kind') || 'default';
+    const damage = bullet.getData('damage') || 1;
+    const hitX = bullet.x;
+    const hitY = bullet.y;
+
+    this.deactivate(bullet);
+    Sfx.hit();
+
+    if (kind === 'orb') this.explodeOrb(hitX, hitY, enemy);
+    this.damageEnemy(enemy, damage);
+  }
+
+  // Наносит урон врагу (с учётом вспышки и смерти)
+  damageEnemy(enemy, damage) {
+    if (!enemy || !enemy.active) return;
+    const hp = (enemy.getData('hp') || 1) - damage;
+    enemy.setData('hp', hp);
+
+    enemy.setTintFill(0xd9ffc0);
+    this.time.delayedCall(60, () => {
+      if (enemy.active) enemy.clearTint();
+    });
+
+    // Живой воин распахивает пасть от попадания
+    if (hp > 0) enemy.setData('jawSnarl', 0.4);
+
+    if (hp <= 0) this.killEnemy(enemy);
+  }
+
+  // Взрыв плазменного шара: задевает всех рядом
+  explodeOrb(x, y, except) {
+    const radius = CFG.weapon.orbSplashRadius;
+    this.enemies.getChildren().slice().forEach((e) => {
+      if (!e.active || e === except) return;
+      if (Phaser.Math.Distance.Between(x, y, e.x, e.y) <= radius) {
+        this.damageEnemy(e, 1);
+      }
+    });
+
+    const ring = this.add
+      .circle(x, y, radius * 0.45, 0xffd27a, 0.4)
+      .setDepth(22)
+      .setScale(0.35);
+    this.tweens.add({
+      targets: ring,
+      scale: 1.5,
+      alpha: 0,
+      duration: 260,
+      onComplete: () => ring.destroy()
+    });
+    this.cameras.main.shake(70, 0.004);
+  }
+
+  killEnemy(enemy) {
+    const type = enemy.getData('type');
+    const points = type === 'polyp' ? CFG.score.polyp : CFG.score.drone;
+    this.score += points;
+    this.kills += 1;
+
+    this.spawnExplosion(enemy.x, enemy.y, type === 'polyp' ? 0x8aff3a : 0x9bff4d, type === 'polyp' ? 18 : 10);
+    this.spawnAcidSplash(enemy.x, enemy.y, type === 'polyp' ? 22 : 12);
+    this.spawnScreenSplatter(enemy.x, enemy.y, type === 'polyp' ? 3 : 1);
+    if (type === 'polyp') {
+      // Крупная тварь забрызгивает весь визор и встряхивает камеру
+      this.cameras.main.shake(140, 0.007);
+      this.flashAcid();
+    }
+    Sfx.explode();
+
+    // Сначала убираем навесные спрайты (щупальца, челюсть, свечение)
+    this.destroyEnemyVisuals(enemy);
+    enemy.destroy();
+  }
+
+  spawnExplosion(x, y, color, count) {
+    // Частицы-искры
+    const emitter = this.add.particles(x, y, 'spark', {
+      speed: { min: 60, max: 280 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 1.1, end: 0 },
+      lifespan: { min: 260, max: 520 },
+      quantity: count || 12,
+      tint: [color, 0xffffff, 0xc9ff8a],
+      blendMode: 'ADD',
+      emitting: false
+    });
+    emitter.setDepth(22);
+    emitter.explode(count || 12);
+    this.time.delayedCall(700, () => emitter.destroy());
+
+    // Расширяющийся круг (масштаб, а не radius: геометрия Arc так обновляется корректно)
+    const ring = this.add.circle(x, y, 22, color, 0.5).setDepth(22).setScale(0.3);
+    this.tweens.add({
+      targets: ring,
+      scale: 2.1,
+      alpha: 0,
+      duration: 300,
+      onComplete: () => ring.destroy()
+    });
+  }
+
+  // Кислотные брызги: капли с гравитацией и пятно на месте смерти
+  spawnAcidSplash(x, y, count) {
+    const emitter = this.add.particles(x, y, 'acid', {
+      speed: { min: 50, max: 220 },
+      angle: { min: 20, max: 160 }, // летят вниз и в стороны
+      gravityY: 320,
+      scale: { start: 1.2, end: 0.2 },
+      lifespan: { min: 380, max: 820 },
+      quantity: count || 10,
+      emitting: false
+    });
+    emitter.setDepth(21);
+    emitter.explode(count || 10);
+    this.time.delayedCall(1000, () => emitter.destroy());
+
+    // Кислотное пятно, которое медленно растворяется
+    const puddle = this.add.image(x, y + 6, 'acid').setDepth(5).setScale(2.4).setAlpha(0.45);
+    this.tweens.add({
+      targets: puddle,
+      alpha: 0,
+      scale: 3.6,
+      duration: 1400,
+      onComplete: () => puddle.destroy()
+    });
+  }
+
+  // Брызги кислоты на визоре в точке смерти врага
+  spawnScreenSplatter(x, y, count) {
+    for (let i = 0; i < count; i++) {
+      const img = this.add
+        .image(x + Phaser.Math.Between(-16, 16), y + Phaser.Math.Between(-16, 16), 'acid-splat')
+        .setScrollFactor(0)
+        .setDepth(70)
+        .setScale(Phaser.Math.FloatBetween(0.22, 0.55) / this.texScale)
+        .setAlpha(Phaser.Math.FloatBetween(0.35, 0.65))
+        .setRotation(Phaser.Math.FloatBetween(-0.7, 0.7))
+        .setTint(Phaser.Math.RND.pick([0xffffff, 0xd9ffc0, 0xb4ff7a]));
+
+      // Брызги медленно стекают вниз и растворяются
+      this.tweens.add({
+        targets: img,
+        alpha: 0,
+        y: img.y + Phaser.Math.Between(8, 26),
+        duration: Phaser.Math.Between(480, 850),
+        delay: Phaser.Math.Between(0, 90),
+        ease: 'Quad.easeIn',
+        onComplete: () => img.destroy()
+      });
+    }
+  }
+
+  // Кислотная вспышка по краям визора
+  flashAcid() {
+    if (!this.screenFx || !this.screenFx.acid) return;
+    const a = this.screenFx.acid;
+    a.setAlpha(0.5);
+    this.tweens.add({ targets: a, alpha: 0, duration: 420, ease: 'Quad.easeOut' });
+  }
+
+  onPlayerHitEnemy(player, enemy) {
+    if (this.isOver || !enemy.active || this.isInvulnerable()) return;
+    // Таран: враг погибает, игрок теряет жизнь
+    this.killEnemy(enemy);
+    this.damagePlayer();
+  }
+
+  onPlayerHitBullet(player, bullet) {
+    if (this.isOver || !bullet.active || this.isInvulnerable()) return;
+    this.deactivate(bullet);
+    this.damagePlayer();
+  }
+
+  onPickup(player, item) {
+    if (!item.active) return;
+    const type = item.getData('type');
+    Sfx.pickup();
+
+    if (type === 'shield') {
+      this.shield = 6000;
+      this.showFloatingText(item.x, item.y, 'ЩИТ', '#7fe3c0');
+    } else if (type === 'rapid') {
+      this.rapid = CFG.bullet.rapidDuration;
+      this.showFloatingText(item.x, item.y, 'СКОРОСТРЕЛ', '#ffc23c');
+    } else if (type === 'spread') {
+      this.weapon = 'spread';
+      this.weaponUntil = this.time.now + CFG.weapon.spreadDuration;
+      this.showFloatingText(item.x, item.y, 'ВЕЕР', '#ffcf6a');
+    } else if (type === 'homing') {
+      this.weapon = 'homing';
+      this.weaponUntil = this.time.now + CFG.weapon.homingDuration;
+      this.showFloatingText(item.x, item.y, 'САМОНАВЕДЕНИЕ', '#ffe9a8');
+    } else {
+      this.weapon = 'orb';
+      this.weaponUntil = this.time.now + CFG.weapon.orbDuration;
+      this.showFloatingText(item.x, item.y, 'ПЛАЗМА', '#ffb45c');
+    }
+
+    // Вспышка при подборе
+    const ring = this.add.circle(item.x, item.y, 24, 0xffffff, 0.7).setDepth(22).setScale(0.4);
+    this.tweens.add({
+      targets: ring,
+      scale: 2,
+      alpha: 0,
+      duration: 260,
+      onComplete: () => ring.destroy()
+    });
+
+    item.destroy();
+  }
+
+  showFloatingText(x, y, text, color) {
+    const label = this.add
+      .text(x, y, text, {
+        fontFamily: CFG.ui.font,
+        fontSize: '18px',
+        color: color,
+        fontStyle: 'bold'
+      })
+      .setOrigin(0.5)
+      .setDepth(40);
+    this.tweens.add({
+      targets: label,
+      y: y - 44,
+      alpha: 0,
+      duration: 800,
+      ease: 'Cubic.easeOut',
+      onComplete: () => label.destroy()
+    });
+  }
+
+  // Игрок получает урон
+  damagePlayer() {
+    if (this.isOver) return;
+    // Щит поглощает попадание
+    if (this.shield > 0) {
+      this.shield = 0;
+      this.shieldRing.setVisible(false);
+      Sfx.hit();
+      this.cameras.main.flash(120, 127, 227, 192);
+      this.showFloatingText(this.player.x, this.player.y - 30, 'ЩИТ СНЯТ', '#7fe3c0');
+      return;
+    }
+
+    this.lives -= 1;
+    Sfx.hurt();
+    this.updateHud();
+
+    // Эффекты попадания: тряска, красная вспышка и тревожная рамка
+    this.cameras.main.shake(220, 0.012);
+    this.cameras.main.flash(160, 255, 59, 48);
+    this.flashAlert();
+    this.spawnExplosion(this.player.x, this.player.y, 0x6fd3ff, 10);
+
+    if (this.lives <= 0) {
+      this.gameOver();
+      return;
+    }
+
+    // Неуязвимость на время: игрока нельзя задеть повторно
+    this.player.setAlpha(0.35);
+    this.time.delayedCall(CFG.player.invulnMs, () => this.player.setAlpha(1));
+    this.invulnerableUntil = this.time.now + CFG.player.invulnMs;
+  }
+
+  // Красная тревожная рамка по краям экрана
+  flashAlert() {
+    if (!this.screenFx) return;
+    const a = this.screenFx.alert;
+    a.setAlpha(0.95);
+    this.tweens.add({ targets: a, alpha: 0, duration: 540, ease: 'Quad.easeOut' });
+  }
+
+  // Проверка неуязвимости в столкновениях
+  isInvulnerable() {
+    return this.time.now < (this.invulnerableUntil || 0);
+  }
+
+  gameOver() {
+    if (this.isOver) return;
+    this.isOver = true;
+
+    Sfx.gameOver();
+    Sfx.ambientStop();
+    Sfx.thrustStop();
+    this.cameras.main.shake(400, 0.02);
+
+    // Большой взрыв
+    this.spawnExplosion(this.player.x, this.player.y, 0x6fd3ff, 28);
+    this.player.setVisible(false);
+    this.flame.setVisible(false);
+    this.shieldRing.setVisible(false);
+
+    // Останавливаем врагов и пули
+    this.physics.pause();
+
+    const place = Storage.addRecord(this.score, this.distance, this.kills);
+
+    this.time.delayedCall(700, () => {
+      this.cameras.main.fadeOut(400, 0, 0, 0);
+      this.cameras.main.once('camerafadeoutcomplete', () => {
+        // Снимаем паузу физики, иначе мир останется замороженным при возврате
+        this.physics.resume();
+        this.scene.start('GameOver', {
+          score: Math.round(this.score),
+          distance: Math.round(this.distance),
+          kills: this.kills,
+          place: place
+        });
+      });
+    });
+  }
+
+  // --- Пауза ---
+  togglePause() {
+    if (this.isOver) return;
+    this.setPaused(!this.isPaused);
+  }
+
+  setPaused(value) {
+    // Защита: событие видимости может прийти до create() или после shutdown()
+    if (this.isOver || !this.controls || !this.physics || !this.physics.world) return;
+    if (this.isPaused === !!value) return;
+    this.isPaused = value;
+
+    if (value) {
+      this.physics.pause();
+      if (this.controls.firing) this.controls.firing = false;
+      this.tweens.pauseAll();
+      Sfx.ambientStop();
+      Sfx.thrustStop();
+      this.showPauseOverlay();
+    } else {
+      this.physics.resume();
+      this.tweens.resumeAll();
+      Sfx.ambientStart();
+      Sfx.thrustStart();
+      if (this.pauseOverlay) {
+        this.pauseOverlay.destroy();
+        this.pauseOverlay = null;
+      }
+    }
+  }
+
+  showPauseOverlay() {
+    const cx = GAME_WIDTH / 2;
+    const cy = GAME_HEIGHT / 2;
+
+    const overlay = this.add.container(0, 0).setDepth(200).setScrollFactor(0);
+    overlay.add(
+      this.add.rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x02040a, 0.72).setOrigin(0, 0)
+    );
+    overlay.add(makeText(this, cx, cy - 96, 'ПАУЗА', 44, '#ffd27a', 'center').setOrigin(0.5));
+
+    const resume = makeButton(this, cx, cy - 10, 'ПРОДОЛЖИТЬ', () => this.setPaused(false), 260, 54);
+    const restart = makeButton(this, cx, cy + 60, 'ЗАНОВО', () => {
+      this.tweens.resumeAll();
+      this.physics.resume();
+      this.scene.restart();
+    }, 260, 48);
+    const menu = makeButton(this, cx, cy + 122, 'В МЕНЮ', () => {
+      this.tweens.resumeAll();
+      this.physics.resume();
+      this.scene.start('Menu');
+    }, 260, 48);
+
+    overlay.add([resume, restart, menu]);
+    this.pauseOverlay = overlay;
+  }
+
+  // Освобождение пули из группы
+  deactivate(bullet) {
+    if (!bullet) return;
+    bullet.setActive(false).setVisible(false);
+    if (bullet.body) bullet.body.stop();
+    bullet.setPosition(-100, -100);
+  }
+}

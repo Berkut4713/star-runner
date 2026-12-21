@@ -510,20 +510,20 @@ const Art = {
     g.generateTexture('bullet', 30, 12);
     g.destroy();
 
-    // Самонаводящийся снаряд: звёздочка с искрами
+    // Самонаводящийся снаряд: голубая звёздочка с искрами
     {
       const W = 22;
       const H = 22;
       const { tex, ctx } = this._canvasTexture(scene, 'bullet-homing', W, H);
       const c = 11;
       const grad = ctx.createRadialGradient(c, c, 0, c, c, c);
-      grad.addColorStop(0, 'rgba(255,255,240,0.95)');
-      grad.addColorStop(0.35, 'rgba(255,214,122,0.9)');
-      grad.addColorStop(1, 'rgba(255,176,0,0)');
+      grad.addColorStop(0, 'rgba(240,252,255,0.95)');
+      grad.addColorStop(0.35, 'rgba(143,232,255,0.9)');
+      grad.addColorStop(1, 'rgba(111,211,255,0)');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
       // Звезда: восемь лучей
-      ctx.fillStyle = 'rgba(255,246,214,0.95)';
+      ctx.fillStyle = 'rgba(224,247,255,0.95)';
       ctx.beginPath();
       for (let i = 0; i < 8; i++) {
         const a = (Math.PI / 4) * i;
@@ -539,33 +539,33 @@ const Art = {
       tex.refresh();
     }
 
-    // Плазменный шар: ядро, кольцо и завихрения
+    // Плазменный шар: красно-оранжевое ядро, кольцо и завихрения
     {
       const W = 34;
       const H = 34;
       const { tex, ctx } = this._canvasTexture(scene, 'bullet-orb', W, H);
       const c = 17;
       const glow = ctx.createRadialGradient(c, c, 2, c, c, 16);
-      glow.addColorStop(0, 'rgba(255,255,240,0.95)');
-      glow.addColorStop(0.4, 'rgba(255,206,120,0.9)');
-      glow.addColorStop(0.75, 'rgba(255,150,60,0.55)');
-      glow.addColorStop(1, 'rgba(255,120,40,0)');
+      glow.addColorStop(0, 'rgba(255,246,230,0.95)');
+      glow.addColorStop(0.4, 'rgba(255,138,80,0.9)');
+      glow.addColorStop(0.75, 'rgba(255,90,50,0.55)');
+      glow.addColorStop(1, 'rgba(255,60,30,0)');
       ctx.fillStyle = glow;
       ctx.beginPath();
       ctx.arc(c, c, 16, 0, Math.PI * 2);
       ctx.fill();
       // Ядро
-      ctx.fillStyle = 'rgba(255,250,225,0.95)';
+      ctx.fillStyle = 'rgba(255,240,220,0.95)';
       ctx.beginPath();
       ctx.arc(c, c, 5.5, 0, Math.PI * 2);
       ctx.fill();
       // Кольцо и завихрения
-      ctx.strokeStyle = 'rgba(255,190,90,0.85)';
+      ctx.strokeStyle = 'rgba(255,150,90,0.85)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.ellipse(c, c, 11, 6.5, -0.5, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,236,190,0.55)';
+      ctx.strokeStyle = 'rgba(255,200,150,0.55)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.ellipse(c, c, 8, 11, 0.6, 0, Math.PI * 2);
@@ -707,15 +707,15 @@ const Art = {
     g.generateTexture('pickup-spread', 38, 38);
     g.destroy();
 
-    // Самонаведение: звезда в прицеле
+    // Самонаведение: голубая звезда в прицеле
     g = scene.make.graphics({ x: 0, y: 0, add: false });
-    g.fillStyle(CFG.colors.rapid, 0.14);
+    g.fillStyle(CFG.colors.homing, 0.14);
     g.fillCircle(19, 19, 17);
-    g.lineStyle(2, CFG.colors.rapid, 0.9);
+    g.lineStyle(2, CFG.colors.homing, 0.9);
     g.strokeCircle(19, 19, 15);
-    g.lineStyle(1.5, CFG.colors.accentWarm, 0.8);
+    g.lineStyle(1.5, 0x8fe8ff, 0.8);
     g.strokeCircle(19, 19, 7);
-    g.fillStyle(0xfff6d6, 0.95);
+    g.fillStyle(0xe8fbff, 0.95);
     for (let i = 0; i < 8; i++) {
       const a = (Math.PI / 4) * i;
       const r = i % 2 === 0 ? 8 : 3.4;
@@ -728,17 +728,17 @@ const Art = {
     g.generateTexture('pickup-homing', 38, 38);
     g.destroy();
 
-    // Плазма: ядро в кольце
+    // Плазма: красно-оранжевое ядро в кольце
     g = scene.make.graphics({ x: 0, y: 0, add: false });
-    g.fillStyle(CFG.colors.rapid, 0.16);
+    g.fillStyle(CFG.colors.orbAmmo, 0.16);
     g.fillCircle(19, 19, 17);
-    g.lineStyle(2, CFG.colors.rapid, 0.9);
+    g.lineStyle(2, CFG.colors.orbAmmo, 0.9);
     g.strokeCircle(19, 19, 15);
-    g.fillStyle(0xffd88a, 0.55);
+    g.fillStyle(0xffb066, 0.55);
     g.fillCircle(19, 19, 9);
-    g.fillStyle(0xfff8dc, 0.95);
+    g.fillStyle(0xfff0dc, 0.95);
     g.fillCircle(19, 19, 5);
-    g.lineStyle(1.5, 0xffc46a, 0.9);
+    g.lineStyle(1.5, 0xff9a5c, 0.9);
     g.strokeEllipse(19, 19, 27, 12);
     g.generateTexture('pickup-orb', 38, 38);
     g.destroy();
@@ -1092,3 +1092,105 @@ function addScreenFx(scene, opts) {
 
   return { vignette: vignette, alert: alert, acid: acidVignette };
 }
+
+// Диалог ввода имени пилота: обычное HTML-поле поверх канваса.
+// Нужно, чтобы на телефоне открывалась системная клавиатура и работал ввод
+// кириллицы. Разметка диалога лежит в index.html (#name-dialog).
+const ProfileDialog = {
+  _els: null,
+  _onSave: null,
+  _onCancel: null,
+
+  // Находит элементы диалога в DOM (один раз)
+  _get() {
+    if (this._els) return this._els;
+    const root = document.getElementById('name-dialog');
+    const form = document.getElementById('name-form');
+    const input = document.getElementById('name-input');
+    const error = document.getElementById('name-error');
+    const cancel = document.getElementById('name-cancel');
+    if (!root || !form || !input || !error || !cancel) return null;
+    this._els = { root: root, form: form, input: input, error: error, cancel: cancel };
+    return this._els;
+  },
+
+  // Открыт ли диалог прямо сейчас
+  isOpen() {
+    const els = this._get();
+    return !!(els && !els.root.hidden);
+  },
+
+  // Открывает диалог.
+  // onSave(name) должен вернуть текст ошибки или пустую строку (сохранено).
+  open(opts) {
+    const els = this._get();
+    if (!els || this.isOpen()) return;
+    const o = opts || {};
+    this._onSave = o.onSave || null;
+    this._onCancel = o.onCancel || null;
+
+    els.input.value = '';
+    els.error.textContent = '';
+    els.root.hidden = false;
+
+    // Сохранение: убираем лишние пробелы, режем длину
+    const submit = (e) => {
+      if (e) e.preventDefault();
+      let name = String(els.input.value || '').replace(/\s+/g, ' ').trim();
+      if (name.length > 12) name = name.slice(0, 12).trim();
+      if (!name) {
+        els.error.textContent = 'ВВЕДИТЕ ИМЯ';
+        return;
+      }
+      let err = '';
+      if (this._onSave) err = this._onSave(name) || '';
+      if (err) {
+        els.error.textContent = String(err);
+        return;
+      }
+      this.close();
+    };
+
+    els.form.onsubmit = submit;
+    els.cancel.onclick = () => {
+      if (this._onCancel) this._onCancel();
+      this.close();
+    };
+
+    // События с клавиатуры и мыши не должны доходить до Phaser:
+    // иначе Enter запустил бы игру, а Esc закрыл лишнее
+    els.root.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        els.cancel.click();
+      }
+    };
+    els.root.onkeyup = (e) => e.stopPropagation();
+    els.root.onpointerdown = (e) => e.stopPropagation();
+
+    // Фокус в поле — сразу, чтобы клавиатура телефона открылась по нажатию кнопки
+    setTimeout(() => {
+      try {
+        els.input.focus();
+        els.input.select();
+      } catch (e) {
+        // фокус не критичен
+      }
+    }, 30);
+  },
+
+  // Закрывает диалог и снимает обработчики
+  close() {
+    const els = this._get();
+    if (!els) return;
+    els.root.hidden = true;
+    els.form.onsubmit = null;
+    els.cancel.onclick = null;
+    els.root.onkeydown = null;
+    els.root.onkeyup = null;
+    els.root.onpointerdown = null;
+    this._onSave = null;
+    this._onCancel = null;
+  }
+};

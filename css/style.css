@@ -109,3 +109,98 @@ body {
     display: flex;
   }
 }
+
+/* Диалог ввода имени пилота: HTML-поле поверх канваса.
+   Нужно, чтобы на телефоне открывалась системная клавиатура. */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(2, 4, 5, 0.8);
+  touch-action: auto;
+}
+
+.dialog-backdrop[hidden] {
+  display: none;
+}
+
+#name-form {
+  width: min(420px, 92vw);
+  padding: 20px 22px 18px;
+  background: #080c0d;
+  border: 1.5px solid #5d6b6d;
+  border-left: 3px solid #ffb000;
+  box-shadow: 0 0 40px rgba(255, 176, 0, 0.18);
+  color: #c4d3b8;
+}
+
+.dialog-title {
+  font-size: 20px;
+  letter-spacing: 1px;
+  color: #ffd27a;
+  margin-bottom: 6px;
+}
+
+.dialog-hint {
+  font-size: 11px;
+  color: #7d8a76;
+  margin-bottom: 12px;
+}
+
+#name-input {
+  width: 100%;
+  padding: 10px 12px;
+  background: #05080b;
+  border: 1px solid #5d6b6d;
+  color: #ffd27a;
+  font-family: inherit;
+  font-size: 20px;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+  border-radius: 0;
+}
+
+#name-input:focus {
+  border-color: #ffb000;
+  box-shadow: 0 0 0 1px rgba(255, 176, 0, 0.35);
+}
+
+.dialog-error {
+  min-height: 18px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: #ff5a4a;
+}
+
+.dialog-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.dialog-actions button {
+  flex: 1;
+  padding: 10px 12px;
+  background: #121718;
+  border: 1px solid #5d6b6d;
+  color: #c4d3b8;
+  font-family: inherit;
+  font-size: 16px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.dialog-actions button[type="submit"] {
+  border-color: #ffb000;
+  color: #ffd27a;
+}
+
+.dialog-actions button:active {
+  background: #1b221d;
+}

@@ -17,8 +17,19 @@ class GameScene extends Phaser.Scene {
     this.weaponUntil = 0; // до какого времени оно действует
     this.worldSpeed = CFG.world.speedStart;
     this.elapsed = 0;
-    this.nextEnemyAt = CFG.spawn.enemyStartMs;
-    this.nextPickupAt = Phaser.Math.Between(CFG.spawn.pickupMinMs, CFG.spawn.pickupMaxMs);
+
+    // Скрытая адаптивная сложность: постоянный skill профиля и временная
+    // поправка текущего забега (может смягчаться «на лету» при потере жизней).
+    this.skill = Storage.getSkill();
+    this.runSkill = this.skill;
+    this.diff = Difficulty.params(this.runSkill);
+    this.lastHitElapsed = null;
+
+    this.nextEnemyAt = this.diff.enemyStartMs;
+    this.nextPickupAt = Phaser.Math.Between(
+      Math.round(this.diff.pickupMinMs),
+      Math.round(this.diff.pickupMaxMs)
+    );
     this.lastShot = 0;
     this.isOver = false;
     this.isPaused = false;
@@ -46,6 +57,56 @@ class GameScene extends Phaser.Scene {
     this.enemyBullets = this.physics.add.group({ classType: Phaser.Physics.Arcade.Image, maxSize: 48 });
     this.enemies = this.physics.add.group();
     this.pickups = this.physics.add.group();
+
+    // --- Шлейфы снарядов: общие эмиттеры частиц по типу боеприпаса ---
+    // Один эмиттер на тип вместо отдельного на каждую пулю — дешевле для FPS.
+    this.trailEmitters = {
+      // Обычный выстрел и веер — янтарные искры (тот же боеприпас)
+      default: this.add.particles(0, 0, 'spark', {
+        lifespan: { min: 150, max: 240 },
+        speed: { min: 10, max: 50 },
+        angle: { min: 0, max: 360 },
+        scale: { start: 0.55, end: 0 },
+        alpha: { start: 0.6, end: 0 },
+        tint: [CFG.colors.bullet, CFG.colors.accentWarm],
+        blendMode: 'ADD',
+        emitting: false
+      }).setDepth(14),
+      // Самонаведение — голубые холодные искры
+      homing: this.add.particles(0, 0, 'spark', {
+        lifespan: { min: 220, max: 340 },
+        speed: { min: 15, max: 80 },
+        angle: { min: 0, max: 360 },
+        scale: { start: 0.75, end: 0 },
+        alpha: { start: 0.75, end: 0 },
+        tint: [CFG.colors.homing, 0x8fe8ff, 0xe8fbff],
+        blendMode: 'ADD',
+        emitting: false
+      }).setDepth(14),
+      // Плазма — красно-оранжевые сгустки
+      orb: this.add.particles(0, 0, 'spark', {
+        lifespan: { min: 260, max: 420 },
+        speed: { min: 8, max: 42 },
+        angle: { min: 0, max: 360 },
+        scale: { start: 1.0, end: 0.1 },
+        alpha: { start: 0.6, end: 0 },
+        tint: [CFG.colors.orbAmmo, 0xff4d2e, 0xffb066],
+        blendMode: 'ADD',
+        emitting: false
+      }).setDepth(14)
+    };
+
+    // Огонь поджога от плазмы: общие искры поверх врагов
+    this.burnEmitter = this.add.particles(0, 0, 'spark', {
+      lifespan: { min: 220, max: 360 },
+      speed: { min: 18, max: 70 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 0.8, end: 0 },
+      alpha: { start: 0.85, end: 0 },
+      tint: [0xffd27a, CFG.colors.orbAmmo, 0xff4d2e],
+      blendMode: 'ADD',
+      emitting: false
+    }).setDepth(19);
 
     // --- Игрок ---
     // Текстуры рисуются в CFG.art.texScale раз крупнее (2x), спрайт показываем
@@ -225,12 +286,14 @@ class GameScene extends Phaser.Scene {
     this.scoreText.setText(String(Math.floor(this.score)));
     this.distText.setText(Math.floor(this.distance) + ' м');
 
-    // Название оружия и остаток времени
+    // Название оружия и остаток времени (цвет — под тип боеприпаса)
     if (this.weapon === 'default') {
       this.weaponText.setText('');
     } else {
       const names = { spread: 'ВЕЕР', homing: 'САМОНАВЕДЕНИЕ', orb: 'ПЛАЗМА' };
+      const colors = { spread: '#ffd27a', homing: '#6fd3ff', orb: '#ff7a3c' };
       const left = Math.max(0, (this.weaponUntil - this.time.now) / 1000);
+      this.weaponText.setColor(colors[this.weapon] || '#ffd27a');
       this.weaponText.setText((names[this.weapon] || '') + '  ' + Math.ceil(left) + 'с');
     }
     this.lifeIcons.forEach((icon, i) => {
@@ -254,6 +317,21 @@ class GameScene extends Phaser.Scene {
     }
   }
 
+  // Пересчитывает параметры сложности после смягчения «на лету»
+  refreshDifficulty() {
+    this.diff = Difficulty.params(this.runSkill);
+  }
+
+  // Мягкая подстройка «на лету»: быстрая потеря жизни снижает runSkill
+  applyQuickEase() {
+    const res = Difficulty.quickEase(this.runSkill, this.elapsed, this.lastHitElapsed);
+    this.lastHitElapsed = res.lastHitElapsed;
+    if (res.dropped) {
+      this.runSkill = res.runSkill;
+      this.refreshDifficulty();
+    }
+  }
+
   // --- Основной цикл ---
   update(time, delta) {
     if (this.isPaused || this.isOver) return;
@@ -262,8 +340,15 @@ class GameScene extends Phaser.Scene {
     const dt = Math.min(delta, 50) / 1000;
     this.elapsed += dt;
 
-    // Разгон мира
-    this.worldSpeed = Math.min(CFG.world.speedMax, this.worldSpeed + CFG.world.speedGrow * dt);
+    // Разгон мира; потолок и темп прироста зависят от скрытой сложности.
+    // Если после смягчения на лету скорость уже выше нового потолка — не растём
+    // и не сбрасываем её резко (чтобы не было рывка).
+    if (this.worldSpeed < this.diff.speedMax) {
+      this.worldSpeed = Math.min(
+        this.diff.speedMax,
+        this.worldSpeed + this.diff.speedGrow * dt
+      );
+    }
 
     // Дистанция и очки за выживание
     const travelled = this.worldSpeed * dt;
@@ -339,8 +424,12 @@ class GameScene extends Phaser.Scene {
 
     // Гул двигателя: чем быстрее мир и резче манёвр, тем выше и громче сопла.
     // Панорама ведёт звук за кораблём по вертикали.
-    const speedNorm = (this.worldSpeed - CFG.world.speedStart) /
-      Math.max(1, CFG.world.speedMax - CFG.world.speedStart);
+    const speedNorm = Phaser.Math.Clamp(
+      (this.worldSpeed - CFG.world.speedStart) /
+        Math.max(1, this.diff.speedMax - CFG.world.speedStart),
+      0,
+      1
+    );
     const moveNorm = Math.min(1, Math.abs(this.controls.vy) + Math.abs(this.controls.vx) * 0.4);
     const pan = ((this.player.y - GAME_HEIGHT / 2) / (GAME_HEIGHT / 2)) * 0.6;
     // Если AudioContext появился позже первого кадра — запускаем гул сейчас
@@ -422,13 +511,20 @@ class GameScene extends Phaser.Scene {
       Sfx.shoot('default');
     }
 
+    // Цвет вспышки — под тип боеприпаса: янтарь / голубой / красно-оранжевый
+    const flashColor = this.weapon === 'homing'
+      ? CFG.colors.homing
+      : this.weapon === 'orb'
+        ? CFG.colors.orbAmmo
+        : CFG.colors.bullet;
+
     // Вспышка на дуле: короткая и неяркая, чтобы не слепить в серии выстрелов
     const flash = this.add
       .image(startX, startY, 'spark')
       .setDepth(16)
       .setScale(this.weapon === 'orb' ? 1.6 : 1.1)
       .setAlpha(0.75)
-      .setTint(CFG.colors.bullet)
+      .setTint(flashColor)
       .setBlendMode(Phaser.BlendModes.ADD);
     this.tweens.add({
       targets: flash,
@@ -454,10 +550,14 @@ class GameScene extends Phaser.Scene {
 
     bullet.setActive(true).setVisible(true).setDepth(15);
     bullet.body.reset(x, y);
+    // Группа переиспользует старые объекты, поэтому явно меняем текстуру:
+    // иначе после смены оружия новый снаряд оставался бы с видом прежнего
+    bullet.setTexture(key);
     bullet.setRotation(fireAngle);
     bullet.setVelocity(Math.cos(fireAngle) * speed, Math.sin(fireAngle) * speed);
     bullet.setData('kind', o.kind || 'default');
     bullet.setData('damage', o.damage || 1);
+    bullet.setData('trailAt', 0);
 
     if (o.kind === 'orb') {
       bullet.setSize(26, 26);
@@ -477,23 +577,30 @@ class GameScene extends Phaser.Scene {
     this.nextEnemyAt -= dt * 1000;
     if (this.nextEnemyAt <= 0) {
       this.spawnEnemy();
-      // Чем дольше играем, тем чаще враги
-      const progress = Math.min(1, this.elapsed / 90);
-      const min = Phaser.Math.Linear(CFG.spawn.enemyMaxDelayMs, CFG.spawn.enemyMinDelayMs, progress);
+      // Чем дольше играем, тем чаще враги; темп и минимум зависят от сложности
+      const ramp = Math.max(1, this.diff.spawnRampSec);
+      const progress = Math.min(1, this.elapsed / ramp);
+      const min = Phaser.Math.Linear(this.diff.enemyMaxDelayMs, this.diff.enemyMinDelayMs, progress);
       const max = min + 320;
-      this.nextEnemyAt = Phaser.Math.Between(min, max);
+      this.nextEnemyAt = Phaser.Math.Between(Math.round(min), Math.round(max));
     }
 
     this.nextPickupAt -= dt * 1000;
     if (this.nextPickupAt <= 0) {
       this.spawnPickup();
-      this.nextPickupAt = Phaser.Math.Between(CFG.spawn.pickupMinMs, CFG.spawn.pickupMaxMs);
+      this.nextPickupAt = Phaser.Math.Between(
+        Math.round(this.diff.pickupMinMs),
+        Math.round(this.diff.pickupMaxMs)
+      );
     }
   }
 
   spawnEnemy() {
-    // После 20 секунд появляются сидячие твари (полипы), после 45 — чаще
-    const polypChance = this.elapsed < 20 ? 0 : Math.min(0.45, (this.elapsed - 20) / 120);
+    // Полипы появляются после polypStartSec, их доля растёт до polypMaxChance
+    const polypStart = this.diff.polypStartSec;
+    const polypChance = this.elapsed < polypStart
+      ? 0
+      : Math.min(this.diff.polypMaxChance, (this.elapsed - polypStart) / 120);
     const isPolyp = Math.random() < polypChance;
 
     // Вариант окраса: тёмный, чуть светлее с полосами или холодный с крапиной
@@ -534,7 +641,10 @@ class GameScene extends Phaser.Scene {
     enemy.setData('behavior', behavior);
     enemy.setData('baseY', y);
     enemy.setData('phase', Math.random() * Math.PI * 2);
-    enemy.setData('nextShot', this.time.now + Phaser.Math.Between(1100, 2800));
+    enemy.setData('nextShot', this.time.now + Phaser.Math.Between(
+      Math.round(this.diff.polypShotMinMs),
+      Math.round(this.diff.polypShotMaxMs)
+    ));
 
     // k — сколько пикселей мира приходится на логический пиксель текстуры
     const k = CFG.art.alienScale * sizeFactor;
@@ -771,15 +881,24 @@ class GameScene extends Phaser.Scene {
   // --- Обновление всех сущностей ---
   updateEntities(dt) {
     // Пули игрока: выходим за экран — отключаем, самонаводящиеся доворачиваем
+    const now = this.time.now;
     this.bullets.getChildren().forEach((b) => {
       if (!b.active) return;
       if (b.x < -40 || b.x > GAME_WIDTH + 40 || b.y < -40 || b.y > GAME_HEIGHT + 40) {
         this.deactivate(b);
         return;
       }
-      if (b.getData('kind') === 'homing') this.steerHoming(b, dt);
-      if (b.getData('kind') === 'orb') {
+      const kind = b.getData('kind') || 'default';
+      if (kind === 'homing') this.steerHoming(b, dt);
+      if (kind === 'orb') {
         b.setScale(1.15 + Math.sin(this.elapsed * 12) * 0.08);
+      }
+      // Шлейф из частиц в цвет типа боеприпаса (с интервалом, не каждый кадр)
+      if (now >= (b.getData('trailAt') || 0)) {
+        const emitter = this.trailEmitters[kind === 'homing' ? 'homing' : kind === 'orb' ? 'orb' : 'default'];
+        if (emitter) emitter.emitParticleAt(b.x, b.y, 1);
+        const gap = kind === 'orb' ? 65 : kind === 'homing' ? 40 : 55;
+        b.setData('trailAt', now + gap);
       }
     });
 
@@ -825,8 +944,8 @@ class GameScene extends Phaser.Scene {
           (e.getData('bobAmp') || 5);
       }
 
-      // Обновляем скорость врага под текущую скорость мира, чтобы
-      // старые враги не отставали от разогнавшегося фона
+      // Замедление от плазмы: скорость врага ниже
+      // (базовое движение уже посчитано, уменьшаем его перед установкой)
       if (baseVx) {
         let mult = baseVx;
         if (behavior === 'lunge') {
@@ -834,8 +953,23 @@ class GameScene extends Phaser.Scene {
           const burst = Math.max(0, Math.sin(this.elapsed * 1.7 + phase));
           mult = baseVx * (0.7 + 0.75 * burst);
         }
+        if ((e.getData('slowUntil') || 0) > now) {
+          mult *= CFG.weapon.orbSlowFactor;
+        }
         e.setVelocityX(-this.worldSpeed * mult);
       }
+
+      // Поджог от плазмы: тикающий урон и огненные искры
+      const burnTicks = e.getData('burnTicks') || 0;
+      if (burnTicks > 0 && now >= (e.getData('burnNextAt') || 0)) {
+        e.setData('burnTicks', burnTicks - 1);
+        e.setData('burnNextAt', now + CFG.weapon.orbBurnTickMs);
+        if (this.burnEmitter) this.burnEmitter.emitParticleAt(e.x, e.y, 3);
+        this.damageEnemy(e, CFG.weapon.orbBurnDamage);
+        if (!e.active) return; // сгорел — дальше по нему не идём
+      }
+      // Оттенок врага по активным статусам (поджог/замедление)
+      this.refreshStatusTint(e);
 
       // Свечение и хвост следуют за врагом
       const glow = e.getData('glow');
@@ -1006,7 +1140,10 @@ class GameScene extends Phaser.Scene {
       if (e.getData('canShoot') && e.x < GAME_WIDTH - 40) {
         if (this.time.now >= e.getData('nextShot')) {
           this.enemyShoot(e);
-          e.setData('nextShot', this.time.now + Phaser.Math.Between(1200, 3000));
+          e.setData('nextShot', this.time.now + Phaser.Math.Between(
+            Math.round(this.diff.polypShotMinMs),
+            Math.round(this.diff.polypShotMaxMs)
+          ));
         }
       }
     });
@@ -1044,8 +1181,9 @@ class GameScene extends Phaser.Scene {
     const dy = this.player.y - enemy.y;
     const len = Math.sqrt(dx * dx + dy * dy) || 1;
     // Скорость пули растёт с миром — иначе при стрельбе вправо
-    // (по ходу мира) пуля может зависать на месте
-    const speed = 350 + this.worldSpeed * 0.5;
+    // (по ходу мира) пуля может зависать на месте.
+    // Множитель кислоты зависит от скрытой сложности.
+    const speed = (350 + this.worldSpeed * 0.5) * this.diff.acidSpeedMul;
 
     // Вылет из пасти: точка смещена в сторону игрока.
     // У сидячих тварей рот в центре тела, поэтому смещение небольшое.
@@ -1165,15 +1303,20 @@ class GameScene extends Phaser.Scene {
     this.damageEnemy(enemy, damage);
   }
 
-  // Наносит урон врагу (с учётом вспышки и смерти)
+  // Вспышка от попадания + оттенок по статусам (поджог/замедление)
   damageEnemy(enemy, damage) {
     if (!enemy || !enemy.active) return;
     const hp = (enemy.getData('hp') || 1) - damage;
     enemy.setData('hp', hp);
 
+    enemy.setData('flashUntil', this.time.now + 60);
     enemy.setTintFill(0xd9ffc0);
     this.time.delayedCall(60, () => {
-      if (enemy.active) enemy.clearTint();
+      if (!enemy.active) return;
+      enemy.setData('flashUntil', 0);
+      enemy.clearTint();
+      enemy.setData('statusTint', null);
+      this.refreshStatusTint(enemy);
     });
 
     // Живой воин распахивает пасть от попадания
@@ -1182,18 +1325,59 @@ class GameScene extends Phaser.Scene {
     if (hp <= 0) this.killEnemy(enemy);
   }
 
-  // Взрыв плазменного шара: задевает всех рядом
+  // Оттенок врага по эффектам плазмы: поджог — оранжевый, замедление — голубой.
+  // Красит только при изменении цвета, чтобы не трогать текстуру каждый кадр.
+  refreshStatusTint(enemy) {
+    if (!enemy || !enemy.active) return;
+    const now = this.time.now;
+    // Пока идёт белая вспышка попадания — статусный оттенок не ставим
+    if (now < (enemy.getData('flashUntil') || 0)) return;
+
+    const burning = (enemy.getData('burnTicks') || 0) > 0;
+    const slowed = (enemy.getData('slowUntil') || 0) > now;
+    let color = null;
+    if (burning && slowed) color = 0xffb36b;
+    else if (burning) color = 0xff9a4d;
+    else if (slowed) color = 0x7fd0ff;
+
+    const prev = enemy.getData('statusTint');
+    const prevColor = prev === undefined ? null : prev;
+    if (color === prevColor) return;
+    if (color === null) {
+      enemy.clearTint();
+    } else {
+      enemy.clearTint();
+      enemy.setTint(color);
+    }
+    enemy.setData('statusTint', color);
+  }
+
+  // Эффекты плазмы по врагу в радиусе взрыва: поджог и замедление
+  applyOrbStatus(enemy) {
+    if (!enemy || !enemy.active) return;
+    const cfg = CFG.weapon;
+    const now = this.time.now;
+    const ticks = Math.max(1, Math.round(cfg.orbBurnMs / cfg.orbBurnTickMs));
+    const nextAt = enemy.getData('burnNextAt') || 0;
+    enemy.setData('burnTicks', ticks);
+    enemy.setData('burnNextAt', nextAt > now ? Math.min(nextAt, now + cfg.orbBurnTickMs) : now + cfg.orbBurnTickMs);
+    enemy.setData('slowUntil', Math.max(enemy.getData('slowUntil') || 0, now + cfg.orbSlowMs));
+    this.refreshStatusTint(enemy);
+  }
+
+  // Взрыв плазменного шара: урон и эффекты (поджог, замедление) всем рядом
   explodeOrb(x, y, except) {
     const radius = CFG.weapon.orbSplashRadius;
     this.enemies.getChildren().slice().forEach((e) => {
-      if (!e.active || e === except) return;
-      if (Phaser.Math.Distance.Between(x, y, e.x, e.y) <= radius) {
-        this.damageEnemy(e, 1);
-      }
+      if (!e.active) return;
+      if (Phaser.Math.Distance.Between(x, y, e.x, e.y) > radius) return;
+      // Поджог и замедление получают все в радиусе, включая цель прямого попадания
+      this.applyOrbStatus(e);
+      if (e !== except) this.damageEnemy(e, CFG.weapon.orbSplashDamage);
     });
 
     const ring = this.add
-      .circle(x, y, radius * 0.45, 0xffd27a, 0.4)
+      .circle(x, y, radius * 0.45, CFG.colors.orbAmmo, 0.4)
       .setDepth(22)
       .setScale(0.35);
     this.tweens.add({
@@ -1340,15 +1524,18 @@ class GameScene extends Phaser.Scene {
     } else if (type === 'spread') {
       this.weapon = 'spread';
       this.weaponUntil = this.time.now + CFG.weapon.spreadDuration;
-      this.showFloatingText(item.x, item.y, 'ВЕЕР', '#ffcf6a');
+      this.showFloatingText(item.x, item.y, 'ВЕЕР', '#ffd27a');
+      Sfx.weaponSwitch();
     } else if (type === 'homing') {
       this.weapon = 'homing';
       this.weaponUntil = this.time.now + CFG.weapon.homingDuration;
-      this.showFloatingText(item.x, item.y, 'САМОНАВЕДЕНИЕ', '#ffe9a8');
+      this.showFloatingText(item.x, item.y, 'САМОНАВЕДЕНИЕ', '#6fd3ff');
+      Sfx.weaponSwitch();
     } else {
       this.weapon = 'orb';
       this.weaponUntil = this.time.now + CFG.weapon.orbDuration;
-      this.showFloatingText(item.x, item.y, 'ПЛАЗМА', '#ffb45c');
+      this.showFloatingText(item.x, item.y, 'ПЛАЗМА', '#ff7a3c');
+      Sfx.weaponSwitch();
     }
 
     // Вспышка при подборе
@@ -1412,6 +1599,9 @@ class GameScene extends Phaser.Scene {
       return;
     }
 
+    // Потеряли жизнь — мягко смягчаем дальнейшие спавны «на лету»
+    this.applyQuickEase();
+
     // Неуязвимость на время: игрока нельзя задеть повторно
     this.player.setAlpha(0.35);
     this.time.delayedCall(CFG.player.invulnMs, () => this.player.setAlpha(1));
@@ -1448,6 +1638,9 @@ class GameScene extends Phaser.Scene {
 
     // Останавливаем врагов и пули
     this.physics.pause();
+
+    // Итог забега обновляет скрытый уровень пилота (постоянный skill)
+    Storage.applyRunResult({ elapsed: this.elapsed, kills: this.kills });
 
     const place = Storage.addRecord(this.score, this.distance, this.kills);
 

@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <title>Star Runner</title>
-<link rel="stylesheet" href="css/style.css?v=4">
+<link rel="stylesheet" href="css/style.css?v=7">
 </head>
 <body>
 <!-- Контейнер игры: Phaser создаёт здесь свой canvas -->
@@ -28,6 +28,22 @@
   </div>
 </div>
 
+<!-- Диалог ввода имени пилота: обычное HTML-поло, чтобы на телефоне
+     открывалась системная клавиатура (показывается из меню при создании профиля) -->
+<div id="name-dialog" class="dialog-backdrop" hidden>
+  <form id="name-form" autocomplete="off">
+    <div class="dialog-title">НОВЫЙ ПИЛОТ</div>
+    <div class="dialog-hint">ИМЯ ДО 12 СИМВОЛОВ</div>
+    <input id="name-input" type="text" maxlength="12" autocomplete="off" autocorrect="off"
+           autocapitalize="words" spellcheck="false" enterkeyhint="done">
+    <div id="name-error" class="dialog-error"></div>
+    <div class="dialog-actions">
+      <button type="submit" id="name-save">СОХРАНИТЬ</button>
+      <button type="button" id="name-cancel">ОТМЕНА</button>
+    </div>
+  </form>
+</div>
+
 <!-- Скрытый блок для сбора JS-ошибок (используется отладочными скриптами) -->
 <div id="js-errors" style="display:none"></div>
 
@@ -38,22 +54,23 @@
 <!-- Версия ?v= в ссылках на скрипты и стили сбрасывает кэш Safari/GitHub Pages
      (GitHub Pages отдаёт файлы с Cache-Control 10 минут, а Safari может держать дольше).
      При обновлении игры в index.html поднимайте номер версии в ссылках. -->
-<script src="vendor/phaser.min.js?v=4"></script>
-<script src="js/config.js?v=4"></script>
-<script src="js/storage.js?v=4"></script>
-<script src="js/sound.js?v=4"></script>
-<script src="js/ui.js?v=4"></script>
-<script src="js/planets.js?v=4"></script>
-<script src="js/planets-shader.js?v=4"></script>
-<script src="js/aliens.js?v=4"></script>
-<script src="js/polyps.js?v=4"></script>
-<script src="js/background.js?v=4"></script>
-<script src="js/controls.js?v=4"></script>
-<script src="js/scenes/BootScene.js?v=4"></script>
-<script src="js/scenes/MenuScene.js?v=4"></script>
-<script src="js/scenes/GameScene.js?v=4"></script>
-<script src="js/scenes/GameOverScene.js?v=4"></script>
-<script src="js/scenes/RecordsScene.js?v=4"></script>
-<script src="js/main.js?v=4"></script>
+<script src="vendor/phaser.min.js?v=7"></script>
+<script src="js/config.js?v=7"></script>
+<script src="js/storage.js?v=7"></script>
+<script src="js/difficulty.js?v=7"></script>
+<script src="js/sound.js?v=7"></script>
+<script src="js/ui.js?v=7"></script>
+<script src="js/planets.js?v=7"></script>
+<script src="js/planets-shader.js?v=7"></script>
+<script src="js/aliens.js?v=7"></script>
+<script src="js/polyps.js?v=7"></script>
+<script src="js/background.js?v=7"></script>
+<script src="js/controls.js?v=7"></script>
+<script src="js/scenes/BootScene.js?v=7"></script>
+<script src="js/scenes/MenuScene.js?v=7"></script>
+<script src="js/scenes/GameScene.js?v=7"></script>
+<script src="js/scenes/GameOverScene.js?v=7"></script>
+<script src="js/scenes/RecordsScene.js?v=7"></script>
+<script src="js/main.js?v=7"></script>
 </body>
 </html>

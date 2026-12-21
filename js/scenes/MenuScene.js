@@ -70,18 +70,28 @@ class MenuScene extends Phaser.Scene {
     this.soundButton = makeButton(this, cx - 106, 452, this.soundLabel(), () => this.toggleSound(), 196, 38);
     this.ambientButton = makeButton(this, cx + 106, 452, this.ambientLabel(), () => this.toggleAmbient(), 196, 38);
 
-    // Рекорд
+    // Профиль пилота в левом верхнем углу: у каждого пилота свои рекорды и скрытая сложность
+    makeButton(this, 130, 30, this.profileLabel(), () => this.openProfiles(), 240, 36).setDepth(11);
+
+    // Рекорд текущего пилота
     const best = Storage.getBest();
     makeText(this, cx, 498, best > 0 ? 'Лучший результат: ' + best : 'Рекордов пока нет', 16, '#9bff4d', 'center').setOrigin(0.5);
 
-    // Подсказка по управлению
+    // Подсказка по управлению (ниже кнопки профиля, чтобы не перекрывались)
     const hint = this.isTouch()
       ? 'Левая часть экрана - джойстик, тап справа - стрельба'
       : 'WASD / стрелки - движение, мышь или пробел - стрельба';
-    makeText(this, cx, 30, hint, 13, '#7d8a76', 'center').setOrigin(0.5);
+    makeText(this, cx, 58, hint, 13, '#7d8a76', 'center').setOrigin(0.5);
 
-    // Enter/пробел стартуют игру
-    this.input.keyboard.on('keydown-ENTER', () => this.startGame());
+    // Enter/пробел стартуют игру (если не открыт выбор пилота или ввод имени)
+    this.input.keyboard.on('keydown-ENTER', () => {
+      if (this.profileObjects || ProfileDialog.isOpen()) return;
+      this.startGame();
+    });
+    // Esc закрывает окно выбора пилота
+    this.input.keyboard.on('keydown-ESC', () => {
+      if (this.profileObjects) this.closeProfiles();
+    });
     this.input.on('pointerdown', () => Sfx.unlock());
 
     this.cameras.main.fadeIn(350, 0, 0, 0);
@@ -93,6 +103,78 @@ class MenuScene extends Phaser.Scene {
 
   soundLabel() {
     return Sfx.enabled ? 'ЗВУК: ВКЛ' : 'ЗВУК: ВЫКЛ';
+  }
+
+  // Подпись кнопки профиля
+  profileLabel() {
+    return 'ПИЛОТ: ' + Storage.getCurrentName();
+  }
+
+  // Окно выбора пилота и создания нового (локальные профили, без регистрации)
+  openProfiles() {
+    if (this.profileObjects || ProfileDialog.isOpen()) return;
+    const cx = GAME_WIDTH / 2;
+    this.profileObjects = [];
+    const add = (obj, depth) => {
+      obj.setDepth(depth);
+      this.profileObjects.push(obj);
+      return obj;
+    };
+
+    // Затемнение и перехват кликов: под ним кнопки меню не нажимаются
+    const shade = this.add.rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x020405, 0.8).setOrigin(0, 0);
+    shade.setInteractive();
+    add(shade, 110);
+
+    const profiles = Storage.getProfiles();
+    const panelW = 420;
+    const panelH = 152 + profiles.length * 46;
+    const top = Math.round((GAME_HEIGHT - panelH) / 2);
+    add(makePanel(this, cx - panelW / 2, top, panelW, panelH, { cut: 14 }), 112);
+    add(makeText(this, cx, top + 22, 'ВЫБОР ПИЛОТА', 20, '#ffd27a', 'center').setOrigin(0.5), 114);
+
+    let y = top + 70;
+    profiles.forEach((p) => {
+      const label = (p.current ? '> ' : '') + p.name;
+      add(makeButton(this, cx, y, label, () => {
+        Storage.setCurrentProfile(p.id);
+        this.closeProfiles();
+        this.scene.restart();
+      }, 340, 38), 114);
+      y += 46;
+    });
+
+    if (Storage.isProfilesFull()) {
+      add(makeText(this, cx, y, 'ПРЕДЕЛ: ' + Storage.MAX_PROFILES + ' ПИЛОТОВ', 14, '#7d8a76', 'center').setOrigin(0.5), 114);
+    } else {
+      add(makeButton(this, cx, y, 'НОВЫЙ ПИЛОТ', () => {
+        // Имя вводится в HTML-диалоге (системная клавиатура на телефоне)
+        ProfileDialog.open({
+          onSave: (name) => {
+            const res = Storage.createProfile(name);
+            if (!res.ok) {
+              return res.error === 'limit'
+                ? 'ПРЕДЕЛ: ' + Storage.MAX_PROFILES + ' ПИЛОТОВ'
+                : 'ВВЕДИТЕ ИМЯ';
+            }
+            this.closeProfiles();
+            this.scene.restart();
+            return '';
+          }
+        });
+      }, 340, 38), 114);
+    }
+
+    add(makeButton(this, cx, top + panelH - 34, 'ЗАКРЫТЬ', () => this.closeProfiles(), 200, 34), 114);
+  }
+
+  // Закрывает окно выбора пилота
+  closeProfiles() {
+    if (!this.profileObjects) return;
+    this.profileObjects.forEach((o) => {
+      if (o && o.destroy) o.destroy();
+    });
+    this.profileObjects = null;
   }
 
   ambientLabel() {
@@ -125,6 +207,7 @@ class MenuScene extends Phaser.Scene {
   }
 
   startGame() {
+    if (this.profileObjects || ProfileDialog.isOpen()) return;
     Sfx.unlock();
     this.cameras.main.fadeOut(220, 0, 0, 0);
     this.cameras.main.once('camerafadeoutcomplete', () => this.scene.start('Game'));

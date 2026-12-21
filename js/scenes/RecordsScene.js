@@ -17,6 +17,11 @@ class RecordsScene extends Phaser.Scene {
       .setDepth(10)
       .setShadow(0, 0, '#ff8a00', 16, true, true);
 
+    // Рекорды хранятся отдельно для каждого пилота (локальные профили)
+    makeText(this, cx, 84, 'ПИЛОТ: ' + Storage.getCurrentName(), 12, '#c79a3f', 'center')
+      .setOrigin(0.5)
+      .setDepth(10);
+
     // Панель под таблицей — общий стиль терминала
     const panel = makePanel(this, cx - 300, 76, 600, 366, { cut: 16 });
     panel.setDepth(5);

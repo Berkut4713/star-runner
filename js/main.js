@@ -111,8 +111,11 @@ if ((window.location.hash || '').indexOf('debug') >= 0) {
           ' lives=' + gs.lives +
           ' over=' + gs.isOver +
           ' paused=' + gs.isPaused +
-          ' enemies=' + (gs.enemies ? gs.enemies.countActive(true) : -1)
-        : '');
+          ' enemies=' + (gs.enemies ? gs.enemies.countActive(true) : -1) +
+          ' skill=' + (typeof gs.skill === 'number' ? gs.skill.toFixed(2) : '-') +
+          ' rskill=' + (typeof gs.runSkill === 'number' ? gs.runSkill.toFixed(2) : '-')
+        : '') +
+      ' pilot="' + Storage.getCurrentName() + '"';
     document.title = 'DBG ' + info;
     const box = document.getElementById('js-errors');
     if (box) box.setAttribute('data-debug', info);

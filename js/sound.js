@@ -534,6 +534,21 @@ const Sfx = {
     this._tone(1900, 0.035, 'square', 0.045, 620, now);
   },
 
+  // Смена типа боеприпаса при подборе бонуса — короткая «перезарядка»:
+  // металлический щелчок, пневматическое шипение и толчок механизма.
+  weaponSwitch() {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Щелчок затвора
+    this._tone(1500, 0.05, 'square', 0.05, 700, now);
+    // Шипение сброса давления
+    this._noise(0.14, 0.1, { type: 'bandpass', freq: 2400, sweepTo: 900, q: 1.5 });
+    // Низкий толчок постановки нового магазина
+    this._tone(180, 0.09, 'triangle', 0.12, 78, now + 0.05);
+    // Короткий двойной «дзинь» готовности
+    this._tone(1250, 0.04, 'sine', 0.035, 1100, now + 0.11);
+  },
+
   // Шум в конкретный момент времени (нужно для очереди)
   _noiseAt(duration, volume, when, opts) {
     if (!this.enabled || !this.ctx) return;

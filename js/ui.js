@@ -19,6 +19,7 @@ const Art = {
     this._createBullets(scene);
     this._createPickups(scene);
     this._createMisc(scene);
+    this._createEnemyShield(scene);
 
     // Мягкое свечение (используется для подсветки корабля и врагов)
     this._createGlow(scene);
@@ -742,6 +743,99 @@ const Art = {
     g.strokeEllipse(19, 19, 27, 12);
     g.generateTexture('pickup-orb', 38, 38);
     g.destroy();
+
+    // Замедление времени: голубой циферблат с часовыми стрелками
+    g = scene.make.graphics({ x: 0, y: 0, add: false });
+    g.fillStyle(CFG.colors.homing, 0.14);
+    g.fillCircle(19, 19, 17);
+    g.lineStyle(2, CFG.colors.homing, 0.9);
+    g.strokeCircle(19, 19, 15);
+    g.lineStyle(1.5, 0xe8fbff, 0.85);
+    g.strokeCircle(19, 19, 10);
+    // Стрелки часов
+    g.lineStyle(2, 0xe8fbff, 0.95);
+    g.lineBetween(19, 19, 19, 11);
+    g.lineBetween(19, 19, 25, 22);
+    // Часовые деления по четырём сторонам
+    g.fillStyle(0xbfeeff, 0.9);
+    g.fillCircle(19, 7.5, 1.1);
+    g.fillCircle(19, 30.5, 1.1);
+    g.fillCircle(7.5, 19, 1.1);
+    g.fillCircle(30.5, 19, 1.1);
+    g.fillStyle(0xffffff, 1);
+    g.fillCircle(19, 19, 1.8);
+    g.generateTexture('pickup-slow', 38, 38);
+    g.destroy();
+
+    // Лазер: фиолетовый луч с ярким ядром и вспышкой
+    g = scene.make.graphics({ x: 0, y: 0, add: false });
+    g.fillStyle(CFG.colors.laser, 0.14);
+    g.fillCircle(19, 19, 17);
+    g.lineStyle(2, CFG.colors.laser, 0.9);
+    g.strokeCircle(19, 19, 15);
+    // Широкое свечение луча
+    g.lineStyle(5, CFG.colors.laser, 0.45);
+    g.lineBetween(8, 19, 30, 19);
+    // Яркое ядро
+    g.lineStyle(1.5, 0xffffff, 0.95);
+    g.lineBetween(8, 19, 31, 19);
+    // Вспышка на конце
+    g.fillStyle(0xf0d8ff, 0.85);
+    g.fillCircle(30, 19, 3);
+    g.fillStyle(0xffffff, 1);
+    g.fillCircle(30, 19, 1.4);
+    // Излучатель слева
+    g.fillStyle(CFG.colors.laser, 0.9);
+    g.fillRect(6, 16, 3, 6);
+    g.generateTexture('pickup-laser', 38, 38);
+    g.destroy();
+  },
+
+  // Энергощит щитоносца: голубое кольцо с разрывами и мягким свечением
+  _createEnemyShield(scene) {
+    const size = 96;
+    const { tex, ctx } = this._canvasTexture(scene, 'enemy-shield', size, size);
+    const c = size / 2;
+
+    // Мягкое свечение вокруг кольца
+    const glow = ctx.createRadialGradient(c, c, 20, c, c, 46);
+    glow.addColorStop(0, 'rgba(111,211,255,0)');
+    glow.addColorStop(0.68, 'rgba(111,211,255,0.08)');
+    glow.addColorStop(0.84, 'rgba(111,211,255,0.32)');
+    glow.addColorStop(1, 'rgba(111,211,255,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(c, c, 46, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Основное кольцо: шесть дуг с разрывами (энергетический контур)
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = 'rgba(190,242,255,0.95)';
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 6; i++) {
+      const a0 = (Math.PI / 3) * i + 0.13;
+      const a1 = a0 + Math.PI / 3 - 0.26;
+      ctx.beginPath();
+      ctx.arc(c, c, 38, a0, a1);
+      ctx.stroke();
+    }
+
+    // Внутреннее тонкое кольцо и короткие насечки
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(111,211,255,0.65)';
+    ctx.beginPath();
+    ctx.arc(c, c, 32, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(232,251,255,0.85)';
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i + Math.PI / 6;
+      ctx.beginPath();
+      ctx.moveTo(c + Math.cos(a) * 35, c + Math.sin(a) * 35);
+      ctx.lineTo(c + Math.cos(a) * 42, c + Math.sin(a) * 42);
+      ctx.stroke();
+    }
+    tex.refresh();
   },
 
   // --- Прочие мелочи: искра, иконка жизни ---
@@ -910,26 +1004,27 @@ const Art = {
     );
   },
 
-  // Туманности: холодный индустриальный туман без закатных оттенков
+  // Туманности: нейтральные белые пятна, цвет им задаёт палитра сектора
+  // через setTint (так одна текстура работает для любой палитры).
   _createNebulae(scene) {
     const configs = [
       {
         key: 'nebula-cold',
         size: 460,
         blobs: [
-          { x: 0.5, y: 0.5, r: 0.5, color: 'rgba(44,86,96,0.26)' },
-          { x: 0.32, y: 0.62, r: 0.34, color: 'rgba(28,58,70,0.22)' },
-          { x: 0.66, y: 0.36, r: 0.3, color: 'rgba(66,96,74,0.16)' },
-          { x: 0.5, y: 0.34, r: 0.24, color: 'rgba(120,150,120,0.10)' }
+          { x: 0.5, y: 0.5, r: 0.52, color: 'rgba(255,255,255,0.55)' },
+          { x: 0.32, y: 0.62, r: 0.36, color: 'rgba(255,255,255,0.45)' },
+          { x: 0.66, y: 0.36, r: 0.32, color: 'rgba(255,255,255,0.34)' },
+          { x: 0.5, y: 0.34, r: 0.26, color: 'rgba(255,255,255,0.22)' }
         ]
       },
       {
         key: 'nebula-dust',
         size: 400,
         blobs: [
-          { x: 0.5, y: 0.5, r: 0.48, color: 'rgba(96,82,54,0.16)' },
-          { x: 0.34, y: 0.44, r: 0.32, color: 'rgba(60,76,68,0.14)' },
-          { x: 0.66, y: 0.6, r: 0.28, color: 'rgba(40,68,80,0.14)' }
+          { x: 0.5, y: 0.5, r: 0.5, color: 'rgba(255,255,255,0.4)' },
+          { x: 0.34, y: 0.44, r: 0.34, color: 'rgba(255,255,255,0.32)' },
+          { x: 0.66, y: 0.6, r: 0.3, color: 'rgba(255,255,255,0.26)' }
         ]
       }
     ];
@@ -952,6 +1047,20 @@ const Art = {
 
       tex.refresh();
     });
+
+    // Большое белое световое пятно для цветного свечения сектора (ADD).
+    // Красится в цвет палитры и рассеивает его по фону.
+    {
+      const size = 256;
+      const { tex, ctx } = this._canvasTexture(scene, 'space-glow', size, size);
+      const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      g.addColorStop(0, 'rgba(255,255,255,0.85)');
+      g.addColorStop(0.45, 'rgba(255,255,255,0.4)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      tex.refresh();
+    }
   },
 
   // Берёт rgba(...) строку и меняет прозрачность (множитель 0..1)

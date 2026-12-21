@@ -4,6 +4,7 @@
 class Background {
   constructor(scene) {
     this.scene = scene;
+    this.sectorPaletteIndex = 0;
 
     // Туманности кладём в самый низ: они задают цвет и глубину космоса
     this.nebulaA = scene.add
@@ -17,6 +18,21 @@ class Background {
       .setDepth(-33)
       .setAlpha(0.42)
       .setScale(1.1);
+
+    // Цветные световые пятна сектора (аддитивное свечение поверх туманностей)
+    this.glowA = scene.add
+      .image(GAME_WIDTH * 0.55, GAME_HEIGHT * 0.42, 'space-glow')
+      .setDepth(-32)
+      .setDisplaySize(GAME_WIDTH * 1.45, GAME_HEIGHT * 1.55)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(0.18);
+
+    this.glowB = scene.add
+      .image(GAME_WIDTH * 0.18, GAME_HEIGHT * 0.82, 'space-glow')
+      .setDepth(-32)
+      .setDisplaySize(GAME_WIDTH * 1.1, GAME_HEIGHT * 1.2)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(0.12);
 
     // Три слоя звёзд (TileSprite растянут на весь экран и бесконечно прокручивается)
     this.layerFar = scene.add
@@ -48,10 +64,140 @@ class Background {
     // Шейдерные планеты: только WebGL и только при включённых эффектах
     this.useShaders = typeof shaderPlanetsAvailable === 'function' && shaderPlanetsAvailable(scene);
 
+    // Цветовая дымка сектора поверх всего фона (под игровыми объектами)
+    this.wash = scene.add
+      .rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0)
+      .setOrigin(0, 0)
+      .setScrollFactor(0)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(-19);
+
     // Планеты на дальнем плане
     this.planets = [];
     for (let i = 0; i < 3; i++) {
       this.planets.push(this._makePlanet(i));
+    }
+
+    // Состояние плавного перехода палитры
+    this.paletteCurrent = null;
+    this.paletteFrom = null;
+    this.paletteTo = null;
+    this.paletteT = 1;
+    this.paletteDuration = 0;
+
+    // Начальная палитра (сектор 1) — сразу, без перехода
+    this.setSectorPalette(0, true);
+  }
+
+  // Достаёт числовые значения палитры для интерполяции
+  _paletteValues(p) {
+    return {
+      bg: p.bg !== undefined ? p.bg : 0x05080b,
+      nebulaA: p.nebulaA !== undefined ? p.nebulaA : 0xffffff,
+      nebulaB: p.nebulaB !== undefined ? p.nebulaB : 0xffffff,
+      nebulaAlphaA: p.nebulaAlphaA !== undefined ? p.nebulaAlphaA : 0.55,
+      nebulaAlphaB: p.nebulaAlphaB !== undefined ? p.nebulaAlphaB : 0.42,
+      glowAlpha: p.glowAlpha !== undefined ? p.glowAlpha : 0.18,
+      starTint: p.starTint !== undefined ? p.starTint : 0xffffff,
+      debrisTint: p.debrisTint !== undefined ? p.debrisTint : 0xffffff,
+      planetTint: p.planetTint !== undefined ? p.planetTint : 0xffffff,
+      wash: p.wash !== undefined ? p.wash : 0x000000,
+      washAlpha: p.washAlpha !== undefined ? p.washAlpha : 0
+    };
+  }
+
+  // Линейная интерполяция цветов 0xRRGGBB по каналам
+  _lerpColor(a, b, t) {
+    const ar = (a >> 16) & 255;
+    const ag = (a >> 8) & 255;
+    const ab = a & 255;
+    const br = (b >> 16) & 255;
+    const bg = (b >> 8) & 255;
+    const bb = b & 255;
+    return (
+      (Math.round(ar + (br - ar) * t) << 16) |
+      (Math.round(ag + (bg - ag) * t) << 8) |
+      Math.round(ab + (bb - ab) * t)
+    );
+  }
+
+  // Интерполяция всех полей палитры
+  _lerpPalette(a, b, t) {
+    const out = {};
+    const colors = ['bg', 'nebulaA', 'nebulaB', 'starTint', 'debrisTint', 'planetTint', 'wash'];
+    Object.keys(a).forEach((k) => {
+      if (colors.indexOf(k) >= 0) out[k] = this._lerpColor(a[k], b[k], t);
+      else out[k] = a[k] + (b[k] - a[k]) * t;
+    });
+    return out;
+  }
+
+  // Применяет готовые значения палитры к фону, камере и планетам
+  _applyPaletteValues(v) {
+    this.paletteCurrent = v;
+    this.nebulaA.setTint(v.nebulaA);
+    this.nebulaB.setTint(v.nebulaB);
+    this.nebulaA.setAlpha(v.nebulaAlphaA);
+    this.nebulaB.setAlpha(v.nebulaAlphaB);
+    this.glowA.setTint(v.nebulaA).setAlpha(v.glowAlpha);
+    this.glowB.setTint(v.nebulaB).setAlpha(v.glowAlpha * 0.7);
+    if (this.layerFar.setTint) this.layerFar.setTint(v.starTint);
+    if (this.layerMid.setTint) this.layerMid.setTint(v.starTint);
+    if (this.layerNear.setTint) this.layerNear.setTint(v.starTint);
+    if (this.layerDebris.setTint) this.layerDebris.setTint(v.debrisTint);
+    this.wash.setFillStyle(v.wash, v.washAlpha);
+    if (this.scene.cameras && this.scene.cameras.main) {
+      this.scene.cameras.main.setBackgroundColor(v.bg);
+    }
+    this.planets.forEach((planet) => this._applyPlanetTint(planet));
+  }
+
+  // Меняет палитру на сектор index. instant=true — сразу, без перехода.
+  // Иначе цвета плавно перетекают за CFG.sectors.transitionMs миллисекунд.
+  setSectorPalette(index, instant) {
+    const list = (CFG.sectors && CFG.sectors.palettes) || [];
+    if (!list.length) return;
+    const n = list.length;
+    this.sectorPaletteIndex = ((index % n) + n) % n;
+    const target = this._paletteValues(list[this.sectorPaletteIndex]);
+    const duration = (CFG.sectors && CFG.sectors.transitionMs) || 0;
+    const current = this.paletteCurrent || target;
+
+    if (instant || duration <= 0) {
+      this.paletteFrom = target;
+      this.paletteTo = target;
+      this.paletteT = 1;
+      this.paletteDuration = 0;
+      this._applyPaletteValues(target);
+      return;
+    }
+
+    // Стартуем плавный переход из текущих (возможно, промежуточных) цветов
+    this.paletteFrom = current;
+    this.paletteTo = target;
+    this.paletteT = 0;
+    this.paletteDuration = duration;
+  }
+
+  // Цвет оттенка планет: текущий (в том числе промежуточный при переходе)
+  _planetTint() {
+    if (this.paletteCurrent && this.paletteCurrent.planetTint !== undefined) {
+      return this.paletteCurrent.planetTint;
+    }
+    const list = (CFG.sectors && CFG.sectors.palettes) || [];
+    if (!list.length) return 0xffffff;
+    const p = list[this.sectorPaletteIndex % list.length] || list[0];
+    return p.planetTint !== undefined ? p.planetTint : 0xffffff;
+  }
+
+  // Применяет оттенок к планете: у шейдерной — uniform, у canvas — setTint
+  _applyPlanetTint(planet) {
+    if (!planet) return;
+    const color = this._planetTint();
+    if (this.useShaders) {
+      if (typeof setShaderPlanetTint === 'function') setShaderPlanetTint(planet, color);
+    } else if (planet.setTint) {
+      planet.setTint(color);
     }
   }
 
@@ -125,6 +271,7 @@ class Background {
       sprite.setData('discSize', size);
       sprite.setData('speedFactor', Phaser.Math.FloatBetween(0.05, 0.14));
       this._placePlanet(sprite);
+      this._applyPlanetTint(sprite);
       return sprite;
     }
 
@@ -141,6 +288,7 @@ class Background {
     sprite.setFlipX(Math.random() < 0.5);
     sprite.setRotation(Phaser.Math.FloatBetween(-0.4, 0.4));
     this._placePlanet(sprite);
+    this._applyPlanetTint(sprite);
     return sprite;
   }
 
@@ -172,6 +320,15 @@ class Background {
   // delta в мс, worldSpeed в пикселях/с
   update(delta, worldSpeed) {
     const dt = delta / 1000;
+
+    // Плавный переход палитры между секторами (плавное ускорение/замедление)
+    if (this.paletteT < 1 && this.paletteDuration > 0) {
+      this.paletteT = Math.min(1, this.paletteT + delta / this.paletteDuration);
+      const t = this.paletteT;
+      const k = t * t * (3 - 2 * t);
+      this._applyPaletteValues(this._lerpPalette(this.paletteFrom, this.paletteTo, k));
+    }
+
     this.layerFar.tilePositionX += worldSpeed * 0.12 * dt;
     this.layerMid.tilePositionX += worldSpeed * 0.32 * dt;
     this.layerDebris.tilePositionX += worldSpeed * 0.52 * dt;
@@ -203,6 +360,7 @@ class Background {
         } else {
           p.setTexture(this._nextPlanetKey());
           this._placePlanet(p);
+          this._applyPlanetTint(p);
         }
       }
     }

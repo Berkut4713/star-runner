@@ -23,6 +23,7 @@ const PLANET_FRAG = [
   'uniform float time;',
   'uniform float planetType;', // 0 — газовый гигант, 1 — кольцевая, 2 — луна
   'uniform vec3 lightDir;',
+  'uniform vec3 uTint;', // цветовой оттенок палитры сектора
   'varying vec2 fragCoord;',
   '',
   'float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }',
@@ -178,7 +179,7 @@ const PLANET_FRAG = [
   '    alpha *= mix(1.0, edge, step(d, 1.0));',
   '  }',
   '',
-  '  gl_FragColor = vec4(col, alpha);',
+  '  gl_FragColor = vec4(col * uTint, alpha);',
   '}'
 ].join('\n');
 
@@ -189,6 +190,7 @@ const PLANET_FRAG_SIMPLE = [
   'uniform float time;',
   'uniform float planetType;',
   'uniform vec3 lightDir;',
+  'uniform vec3 uTint;',
   'varying vec2 fragCoord;',
   'void main() {',
   '  vec2 res = resolution;',
@@ -215,7 +217,7 @@ const PLANET_FRAG_SIMPLE = [
   '    col += vec3(0.4, 0.55, 0.7) * pow(1.0 - z, 3.0) * lit * 0.5;',
   '    alpha = 1.0;',
   '  }',
-  '  gl_FragColor = vec4(col, alpha);',
+  '  gl_FragColor = vec4(col * uTint, alpha);',
   '}'
 ].join(String.fromCharCode(10));
 
@@ -244,7 +246,8 @@ function createShaderPlanet(scene, type, size) {
     PLANET_VERT,
     {
       planetType: { type: '1f', value: type },
-      lightDir: { type: '3f', value: { x: -0.55, y: 0.6, z: 0.75 } }
+      lightDir: { type: '3f', value: { x: -0.55, y: 0.6, z: 0.75 } },
+      uTint: { type: '3f', value: { x: 1, y: 1, z: 1 } }
     }
   );
 
@@ -260,4 +263,13 @@ function createShaderPlanet(scene, type, size) {
 function updateShaderPlanet(shader, seconds) {
   if (!shader || !shader.uniforms || !shader.uniforms.time) return;
   shader.uniforms.time.value = seconds;
+}
+
+// Меняет цветовой оттенок шейдерной планеты (палитра сектора)
+function setShaderPlanetTint(shader, color) {
+  if (!shader || !shader.uniforms || !shader.uniforms.uTint) return;
+  const u = shader.uniforms.uTint.value;
+  u.x = ((color >> 16) & 255) / 255;
+  u.y = ((color >> 8) & 255) / 255;
+  u.z = (color & 255) / 255;
 }

@@ -13,10 +13,20 @@ class GameScene extends Phaser.Scene {
     this.lives = CFG.player.lives;
     this.shield = 0; // миллисекунды действия щита
     this.rapid = 0; // миллисекунды действия скорострельности
+    this.slowMo = 0; // миллисекунды действия замедления времени
+    this.enemyTime = 0; // время для анимаций врагов (идёт медленнее при замедлении)
+    this.gameTime = 0; // игровое время: при замедлении идёт медленнее
+    this.laserBeamOn = false; // нарисован ли луч лазера сейчас
+    this.laserTickAt = 0; // время (gameTime) следующего тика урона лучом
     this.weapon = 'default'; // текущее оружие из бонуса
     this.weaponUntil = 0; // до какого времени оно действует
     this.worldSpeed = CFG.world.speedStart;
     this.elapsed = 0;
+
+    // Сектора: номер и индекс палитры (каждые durationSec — новый сектор)
+    this.sectorIndex = 0;
+    this.sector = 1;
+    this.sectorName = CFG.sectors.palettes[0] ? CFG.sectors.palettes[0].name : '';
 
     // Скрытая адаптивная сложность: постоянный skill профиля и временная
     // поправка текущего забега (может смягчаться «на лету» при потере жизней).
@@ -43,6 +53,23 @@ class GameScene extends Phaser.Scene {
 
     // Скан-линии и виньетка: вид бортового терминала
     this.screenFx = addScreenFx(this);
+
+    // Визуал замедления времени: холодная дымка по полю и голубая виньетка
+    this.slowTint = this.add
+      .rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x2a7fbf, 0)
+      .setOrigin(0, 0)
+      .setScrollFactor(0)
+      .setDepth(70)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.slowFx = this.add
+      .image(0, 0, 'vignette')
+      .setOrigin(0, 0)
+      .setDisplaySize(GAME_WIDTH, GAME_HEIGHT)
+      .setScrollFactor(0)
+      .setDepth(94)
+      .setTint(0x7fd0ff)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(0);
 
     // Фоновый гул корабля (если звук включён в настройках)
     this.trackerAt = 0;
@@ -108,6 +135,32 @@ class GameScene extends Phaser.Scene {
       emitting: false
     }).setDepth(19);
 
+    // Лазерный луч: графика рисуется каждый кадр при стрельбе, искры — в точках попадания
+    this.laserBeam = this.add.graphics().setDepth(19);
+    this.laserSparks = this.add.particles(0, 0, 'spark', {
+      lifespan: { min: 140, max: 260 },
+      speed: { min: 30, max: 150 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 0.7, end: 0 },
+      alpha: { start: 0.9, end: 0 },
+      tint: [0xffffff, 0xe6b8ff, CFG.colors.laser],
+      blendMode: 'ADD',
+      emitting: false
+    }).setDepth(21);
+
+    // Эффект горения от лазера: огненные искры вверх и в стороны
+    this.laserBurnFx = this.add.particles(0, 0, 'spark', {
+      lifespan: { min: 320, max: 640 },
+      speed: { min: 25, max: 130 },
+      angle: { min: 215, max: 325 },
+      gravityY: -80,
+      scale: { start: 1.5, end: 0.15 },
+      alpha: { start: 1, end: 0 },
+      tint: [0xffffff, 0xe6b8ff, 0xffd27a, 0xff8a3c, 0xff5a2e, CFG.colors.laser],
+      blendMode: 'ADD',
+      emitting: false
+    }).setDepth(22);
+
     // --- Игрок ---
     // Текстуры рисуются в CFG.art.texScale раз крупнее (2x), спрайт показываем
     // с обратным масштабом: детализация выше, размеры в мире те же.
@@ -116,13 +169,16 @@ class GameScene extends Phaser.Scene {
       .image(CFG.player.baseX, GAME_HEIGHT / 2, 'ship')
       .setScale(1 / this.texScale)
       .setDepth(20);
-    // Хитбокс — небольшой круг в центре корабля (координаты внутри текстуры).
-    // Намеренно меньше самого спрайта: так игра прощает краевые касания.
-    // Хитбокс задаётся в пикселях текстуры (2x), поэтому умножаем на texScale
-    this.player.setCircle(
-      CFG.player.radius * this.texScale,
-      (CFG.art.shipWidth / 2 - CFG.player.radius) * this.texScale,
-      (CFG.art.shipHeight / 2 - CFG.player.radius) * this.texScale
+    // Хитбокс — прямоугольник по границам видимого корпуса корабля.
+    // Раньше был маленький круг в центре (радиус 12), из-за чего касание
+    // с врагами и кислотой срабатывало с заметным опозданием.
+    // Размеры задаются в пикселях текстуры, поэтому умножаем на texScale
+    const hitW = CFG.player.hitWidth * this.texScale;
+    const hitH = CFG.player.hitHeight * this.texScale;
+    this.player.body.setSize(hitW, hitH);
+    this.player.body.setOffset(
+      (CFG.art.shipWidth * this.texScale - hitW) / 2,
+      (CFG.art.shipHeight * this.texScale - hitH) / 2
     );
     this.player.body.setCollideWorldBounds(true);
 
@@ -173,6 +229,12 @@ class GameScene extends Phaser.Scene {
     // --- HUD ---
     this.buildHud();
 
+    // Стартовый сектор: палитра фона и вступительная надпись
+    if (this.sectorName) {
+      this.background.setSectorPalette(0, true);
+      this.showSectorBanner(1, this.sectorName);
+    }
+
     // --- Кнопка паузы (нужна на телефоне) ---
     makePanel(this, GAME_WIDTH - 56, 10, 44, 32, { cut: 8 })
       .setScrollFactor(0)
@@ -202,6 +264,7 @@ class GameScene extends Phaser.Scene {
       document.removeEventListener('visibilitychange', this._onVisibility);
       Sfx.ambientStop();
       Sfx.thrustStop();
+      Sfx.laserStop();
     });
 
     // Стартовая анимация камеры
@@ -255,6 +318,17 @@ class GameScene extends Phaser.Scene {
       .setDepth(80)
       .setScrollFactor(0);
 
+    // Таймер замедления времени (показывается, пока бонус активен)
+    this.slowText = this.add
+      .text(124, GAME_HEIGHT - 56, '', {
+        fontFamily: CFG.ui.font,
+        fontSize: '13px',
+        color: '#7fd0ff'
+      })
+      .setDepth(80)
+      .setScrollFactor(0)
+      .setVisible(false);
+
     this.bestText = this.add
       .text(GAME_WIDTH - 70, 20, 'РЕКОРД ' + Storage.getBest(), {
         fontFamily: CFG.ui.font,
@@ -269,6 +343,20 @@ class GameScene extends Phaser.Scene {
     makePanel(this, 12, GAME_HEIGHT - 46, 104, 34, { cut: 8 })
       .setDepth(79)
       .setScrollFactor(0);
+
+    // Большая надпись смены сектора (по центру экрана)
+    this.sectorBanner = this.add
+      .text(GAME_WIDTH / 2, GAME_HEIGHT * 0.28, '', {
+        fontFamily: CFG.ui.font,
+        fontSize: '26px',
+        color: '#ffd27a',
+        align: 'center'
+      })
+      .setOrigin(0.5)
+      .setDepth(86)
+      .setScrollFactor(0)
+      .setShadow(0, 0, '#ff8a00', 14, true, true)
+      .setVisible(false);
 
     this.lifeIcons = [];
     for (let i = 0; i < CFG.player.lives; i++) {
@@ -290,11 +378,30 @@ class GameScene extends Phaser.Scene {
     if (this.weapon === 'default') {
       this.weaponText.setText('');
     } else {
-      const names = { spread: 'ВЕЕР', homing: 'САМОНАВЕДЕНИЕ', orb: 'ПЛАЗМА' };
-      const colors = { spread: '#ffd27a', homing: '#6fd3ff', orb: '#ff7a3c' };
-      const left = Math.max(0, (this.weaponUntil - this.time.now) / 1000);
+      const names = { spread: 'ВЕЕР', homing: 'САМОНАВЕДЕНИЕ', orb: 'ПЛАЗМА', laser: 'ЛАЗЕР' };
+      const colors = { spread: '#ffd27a', homing: '#6fd3ff', orb: '#ff7a3c', laser: '#dcb8ff' };
+      const left = Math.max(0, this.weaponUntil - this.gameTime);
       this.weaponText.setColor(colors[this.weapon] || '#ffd27a');
       this.weaponText.setText((names[this.weapon] || '') + '  ' + Math.ceil(left) + 'с');
+    }
+
+    // Замедление времени: таймер в HUD и холодный визуальный оттенок
+    const slowActive = this.slowMo > 0;
+    if (this.slowText) {
+      if (slowActive) {
+        const left = Math.max(0, this.slowMo / 1000);
+        this.slowText.setVisible(true);
+        this.slowText.setText('ЗАМЕДЛЕНИЕ ' + left.toFixed(1) + 'с');
+        this.slowText.setAlpha(left < 1 ? 0.55 + 0.45 * Math.sin(this.time.now / 90) : 1);
+      } else {
+        this.slowText.setVisible(false);
+      }
+    }
+    if (this.slowTint) {
+      this.slowTint.setAlpha(slowActive ? 0.12 + 0.03 * Math.sin(this.time.now / 140) : 0);
+    }
+    if (this.slowFx) {
+      this.slowFx.setAlpha(slowActive ? 0.34 + 0.08 * Math.sin(this.time.now / 180) : 0);
     }
     this.lifeIcons.forEach((icon, i) => {
       const alive = i < this.lives;
@@ -322,6 +429,79 @@ class GameScene extends Phaser.Scene {
     this.diff = Difficulty.params(this.runSkill);
   }
 
+  // Проверяет, не пора ли перейти в следующий сектор
+  updateSector() {
+    const dur = CFG.sectors.durationSec;
+    if (!dur || dur <= 0) return;
+    const index = Math.floor(this.elapsed / dur);
+    if (index > this.sectorIndex) {
+      this.sectorIndex = index;
+      this.applySector(index);
+    }
+  }
+
+  // Переход в сектор: номер, название, палитра, надпись и короткая передышка
+  applySector(index) {
+    const list = CFG.sectors.palettes || [];
+    if (!list.length) return;
+    const pal = list[index % list.length];
+    this.sector = index + 1;
+    this.sectorName = pal.name;
+    // Плавный переход палитры (цвета перетекают за transitionMs)
+    if (this.background) this.background.setSectorPalette(index);
+    // Короткая передышка: новые враги не появляются respiteMs
+    this.nextEnemyAt = Math.max(this.nextEnemyAt, CFG.sectors.respiteMs);
+    // Надпись показываем, когда уже перешли в новый сектор (после перехода цвета)
+    if (this.sectorBannerDelay) {
+      this.sectorBannerDelay.remove(false);
+      this.sectorBannerDelay = null;
+    }
+    const delay = CFG.sectors.transitionMs || 0;
+    this.sectorBannerDelay = this.time.delayedCall(delay, () => {
+      this.sectorBannerDelay = null;
+      if (this.isOver || !this.sys || !this.sys.isActive()) return;
+      this.showSectorBanner(this.sector, pal.name);
+    });
+  }
+
+  // Большая надпись «СЕКТОР N — НАЗВАНИЕ» на несколько секунд
+  showSectorBanner(num, name) {
+    const banner = this.sectorBanner;
+    if (!banner) return;
+    if (this.sectorBannerTween) {
+      this.sectorBannerTween.stop();
+      this.sectorBannerTween = null;
+    }
+    if (this.sectorBannerHold) {
+      this.sectorBannerHold.remove(false);
+      this.sectorBannerHold = null;
+    }
+    banner.setText('СЕКТОР ' + num + ' — ' + name);
+    banner.setVisible(true).setAlpha(0).setScale(0.9);
+    banner.y = GAME_HEIGHT * 0.28;
+    this.sectorBannerTween = this.tweens.add({
+      targets: banner,
+      alpha: 1,
+      scaleX: 1,
+      scaleY: 1,
+      duration: 320,
+      ease: 'Back.easeOut',
+      onComplete: () => {
+        this.sectorBannerHold = this.time.delayedCall(CFG.sectors.bannerMs, () => {
+          if (!banner.active) return;
+          this.tweens.add({
+            targets: banner,
+            alpha: 0,
+            duration: 520,
+            onComplete: () => {
+              if (banner.active) banner.setVisible(false);
+            }
+          });
+        });
+      }
+    });
+  }
+
   // Мягкая подстройка «на лету»: быстрая потеря жизни снижает runSkill
   applyQuickEase() {
     const res = Difficulty.quickEase(this.runSkill, this.elapsed, this.lastHitElapsed);
@@ -332,6 +512,11 @@ class GameScene extends Phaser.Scene {
     }
   }
 
+  // Множитель скорости мира: 1 в обычное время, factor при замедлении
+  slowMul() {
+    return this.slowMo > 0 ? CFG.slowMo.factor : 1;
+  }
+
   // --- Основной цикл ---
   update(time, delta) {
     if (this.isPaused || this.isOver) return;
@@ -339,6 +524,14 @@ class GameScene extends Phaser.Scene {
     // Ограничиваем delta, чтобы после сворачивания окна мир не "прыгал"
     const dt = Math.min(delta, 50) / 1000;
     this.elapsed += dt;
+    const slow = this.slowMul();
+    // Игровое время и анимации врагов при замедлении идут медленнее
+    this.gameTime += dt * slow;
+    this.enemyTime = this.gameTime;
+    const gameDt = dt * slow;
+
+    // Смена сектора каждые durationSec секунд игрового времени
+    this.updateSector();
 
     // Разгон мира; потолок и темп прироста зависят от скрытой сложности.
     // Если после смягчения на лету скорость уже выше нового потолка — не растём
@@ -346,21 +539,21 @@ class GameScene extends Phaser.Scene {
     if (this.worldSpeed < this.diff.speedMax) {
       this.worldSpeed = Math.min(
         this.diff.speedMax,
-        this.worldSpeed + this.diff.speedGrow * dt
+        this.worldSpeed + this.diff.speedGrow * gameDt
       );
     }
 
-    // Дистанция и очки за выживание
-    const travelled = this.worldSpeed * dt;
+    // Дистанция и очки за выживание (при замедлении мир идёт медленнее)
+    const travelled = this.worldSpeed * slow * dt;
     this.distance += travelled / CFG.score.distanceDivider;
     // За каждый пройденный «метр» даём 1 очко
     this.score += travelled / CFG.score.distanceDivider;
 
-    this.background.update(delta, this.worldSpeed);
+    this.background.update(delta, this.worldSpeed * slow);
 
-    this.updatePlayer(dt);
-    this.updateSpawns(dt);
-    this.updateEntities(dt);
+    this.updatePlayer(gameDt);
+    this.updateSpawns(gameDt);
+    this.updateEntities(gameDt);
     this.updateTimers(delta);
     this.updateTracker();
     this.checkFxBudget();
@@ -446,7 +639,134 @@ class GameScene extends Phaser.Scene {
     // Стрельба
     if (this.controls.firing) {
       this.tryShoot();
+    } else {
+      this.hideLaserBeam();
     }
+  }
+
+  // Прячет лазерный луч (если он был нарисован)
+  hideLaserBeam() {
+    Sfx.laserStop();
+    if (!this.laserBeamOn) return;
+    this.laserBeamOn = false;
+    this.laserTickAt = 0;
+    if (this.laserBeam) this.laserBeam.clear();
+  }
+
+  // Расстояние от точки до края экрана вдоль направления (dx, dy)
+  rayToScreenEdge(ox, oy, dx, dy) {
+    const tx = dx > 0 ? (GAME_WIDTH - ox) / dx : dx < 0 ? -ox / dx : Infinity;
+    const ty = dy > 0 ? (GAME_HEIGHT - oy) / dy : dy < 0 ? -oy / dy : Infinity;
+    const t = Math.min(tx > 0 ? tx : Infinity, ty > 0 ? ty : Infinity);
+    return isFinite(t) && t > 0 ? t : 1200;
+  }
+
+  // Лазерный луч: рисуем луч, поджигаем и наносим урон врагам на линии (тиками)
+  updateLaser() {
+    const aim = this.controls.getAimVector(this.player.x, this.player.y);
+    const nose = CFG.art.shipWidth / 2 - 4;
+    const ox = this.player.x + aim.x * nose;
+    const oy = this.player.y + aim.y * nose;
+    const len = this.rayToScreenEdge(ox, oy, aim.x, aim.y);
+    const ex = ox + aim.x * len;
+    const ey = oy + aim.y * len;
+
+    const tickSec = CFG.weapon.laserTickMs / 1000;
+    const doTick = this.gameTime >= (this.laserTickAt || 0);
+    if (doTick) this.laserTickAt = this.gameTime + tickSec;
+
+    // Непрерывный гул лазера
+    Sfx.laserStart();
+
+    // Все враги на линии: перпендикулярное расстояние до луча не больше их радиуса
+    const halfWidth = 8;
+    const hitPoints = [];
+    let hitAny = false;
+    this.enemies.getChildren().slice().forEach((e) => {
+      if (!e.active) return;
+      const rx = e.x - ox;
+      const ry = e.y - oy;
+      const proj = rx * aim.x + ry * aim.y;
+      if (proj < -10 || proj > len + 20) return;
+      const perp = Math.abs(rx * -aim.y + ry * aim.x);
+      const size = e.getData('sizeFactor') || 1;
+      const r = (e.getData('type') === 'polyp' ? 20 : 13) * size + halfWidth;
+      if (perp > r) return;
+      const hx = ox + aim.x * proj;
+      const hy = oy + aim.y * proj;
+      hitPoints.push({ x: hx, y: hy });
+      hitAny = true;
+      // Поджигаем врага: горит ещё полсекунды после попадания луча
+      e.setData('laserBurnUntil', this.time.now + 500);
+      if (!doTick) return;
+
+      // Вспышка и огненный выброс в точке попадания
+      if (this.laserSparks) this.laserSparks.emitParticleAt(hx, hy, 6);
+      if (this.laserBurnFx) this.laserBurnFx.emitParticleAt(hx, hy, 9);
+      this.spawnLaserImpact(hx, hy);
+      this.damageEnemy(e, CFG.weapon.laserDamage);
+    });
+
+    if (doTick) {
+      if (this.laserSparks) this.laserSparks.emitParticleAt(ex, ey, 2);
+      if (hitAny) Sfx.laser();
+    }
+
+    // Красивая отрисовка: внешнее свечение, средний слой, белое ядро, вспышки
+    const g = this.laserBeam;
+    if (!g) return;
+    g.clear();
+    this.laserBeamOn = true;
+    const pulse = 0.85 + 0.15 * Math.sin(this.gameTime * 28);
+    g.lineStyle(20 * pulse, CFG.colors.laser, 0.12);
+    g.lineBetween(ox, oy, ex, ey);
+    g.lineStyle(11 * pulse, CFG.colors.laser, 0.3);
+    g.lineBetween(ox, oy, ex, ey);
+    g.lineStyle(5, 0xe6b8ff, 0.68);
+    g.lineBetween(ox, oy, ex, ey);
+    g.lineStyle(2.2, 0xffffff, 0.95);
+    g.lineBetween(ox, oy, ex, ey);
+    // Вспышка у дула
+    g.fillStyle(CFG.colors.laser, 0.45);
+    g.fillCircle(ox, oy, 10 * pulse);
+    g.fillStyle(0xffffff, 0.85);
+    g.fillCircle(ox, oy, 5 * pulse);
+    // Пятно на конце луча
+    g.fillStyle(0xe6b8ff, 0.5);
+    g.fillCircle(ex, ey, 6);
+    g.fillStyle(0xffffff, 0.9);
+    g.fillCircle(ex, ey, 2.2);
+    // Яркие точки горения на врагах, в которых бьёт луч
+    hitPoints.forEach((pt) => {
+      const r1 = (16 + 4 * Math.sin(this.time.now / 35 + pt.x)) * pulse;
+      g.fillStyle(CFG.colors.laser, 0.34);
+      g.fillCircle(pt.x, pt.y, r1 * 1.25);
+      g.fillStyle(0xffb04a, 0.55);
+      g.fillCircle(pt.x, pt.y, r1 * 0.85);
+      g.fillStyle(0xffe6b0, 0.8);
+      g.fillCircle(pt.x, pt.y, r1 * 0.45);
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(pt.x, pt.y, Math.max(2.4, r1 * 0.24));
+    });
+  }
+
+  // Яркая вспышка в точке попадания лазера (короткая, аддитивная)
+  spawnLaserImpact(x, y) {
+    const flare = this.add
+      .image(x, y, 'glow')
+      .setDepth(22)
+      .setTint(0xffd08a)
+      .setScale(0.55)
+      .setAlpha(0.95)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({
+      targets: flare,
+      scale: 2.1,
+      alpha: 0,
+      duration: 230,
+      ease: 'Quad.easeOut',
+      onComplete: () => flare.destroy()
+    });
   }
 
   // Одиночный выхлоп двигателя: маленькое затухающее облачко
@@ -471,11 +791,18 @@ class GameScene extends Phaser.Scene {
   }
 
   tryShoot() {
-    const now = this.time.now;
-    let cooldown = this.rapid > 0 ? CFG.bullet.rapidCooldown : CFG.bullet.cooldown;
-    if (this.weapon === 'spread') cooldown = CFG.weapon.spreadCooldown;
-    else if (this.weapon === 'homing') cooldown = CFG.weapon.homingCooldown;
-    else if (this.weapon === 'orb') cooldown = CFG.weapon.orbCooldown;
+    // Лазер — непрерывный луч: кулдаун не нужен, рисуем и бьём каждый кадр
+    if (this.weapon === 'laser') {
+      this.updateLaser();
+      return;
+    }
+    this.hideLaserBeam();
+    // Время игры в секундах, поэтому кулдауны переводим из мс в секунды
+    const now = this.gameTime;
+    let cooldown = (this.rapid > 0 ? CFG.bullet.rapidCooldown : CFG.bullet.cooldown) / 1000;
+    if (this.weapon === 'spread') cooldown = CFG.weapon.spreadCooldown / 1000;
+    else if (this.weapon === 'homing') cooldown = CFG.weapon.homingCooldown / 1000;
+    else if (this.weapon === 'orb') cooldown = CFG.weapon.orbCooldown / 1000;
     if (now - this.lastShot < cooldown) return;
     this.lastShot = now;
 
@@ -554,10 +881,13 @@ class GameScene extends Phaser.Scene {
     // иначе после смены оружия новый снаряд оставался бы с видом прежнего
     bullet.setTexture(key);
     bullet.setRotation(fireAngle);
-    bullet.setVelocity(Math.cos(fireAngle) * speed, Math.sin(fireAngle) * speed);
+    // Скорость пули тоже замедляется вместе с миром
+    const slow = this.slowMul();
+    bullet.setVelocity(Math.cos(fireAngle) * speed * slow, Math.sin(fireAngle) * speed * slow);
     bullet.setData('kind', o.kind || 'default');
     bullet.setData('damage', o.damage || 1);
     bullet.setData('trailAt', 0);
+    bullet.setData('baseSpeed', speed);
 
     if (o.kind === 'orb') {
       bullet.setSize(26, 26);
@@ -602,6 +932,9 @@ class GameScene extends Phaser.Scene {
       ? 0
       : Math.min(this.diff.polypMaxChance, (this.elapsed - polypStart) / 120);
     const isPolyp = Math.random() < polypChance;
+    // Щитоносец — бегун с энергощитом; появляется после startSec
+    const isShield = !isPolyp && this.elapsed >= CFG.shielded.startSec &&
+      Math.random() < CFG.shielded.chance;
 
     // Вариант окраса: тёмный, чуть светлее с полосами или холодный с крапиной
     const variant = Phaser.Math.Between(0, Art.ALIEN_SKIN_COUNT - 1);
@@ -635,16 +968,18 @@ class GameScene extends Phaser.Scene {
     enemy.body.setAllowGravity(false);
     enemy.setData('hp', isPolyp ? 4 : 1);
     enemy.setData('type', isPolyp ? 'polyp' : 'drone');
+    enemy.setData('shieldHp', isShield ? CFG.shielded.shieldHp : 0);
+    enemy.setData('points', isShield ? CFG.score.shielded : 0);
     enemy.setData('style', pStyle ? pStyle.key : null);
     enemy.setData('skin', variant);
     enemy.setData('sizeFactor', sizeFactor);
     enemy.setData('behavior', behavior);
     enemy.setData('baseY', y);
     enemy.setData('phase', Math.random() * Math.PI * 2);
-    enemy.setData('nextShot', this.time.now + Phaser.Math.Between(
+    enemy.setData('nextShot', this.gameTime + Phaser.Math.Between(
       Math.round(this.diff.polypShotMinMs),
       Math.round(this.diff.polypShotMaxMs)
-    ));
+    ) / 1000);
 
     // k — сколько пикселей мира приходится на логический пиксель текстуры
     const k = CFG.art.alienScale * sizeFactor;
@@ -725,6 +1060,17 @@ class GameScene extends Phaser.Scene {
       repeat: -1,
       ease: 'Sine.easeInOut'
     });
+
+    // Энергощит щитоносца: голубое кольцо вокруг бегуна.
+    // Позиция, вращение и пульсация обновляются в updateEntities.
+    if (isShield) {
+      const shieldSprite = this.add
+        .image(enemy.x, enemy.y, 'enemy-shield')
+        .setDepth(18.9)
+        .setScale(sizeFactor * 1.05)
+        .setAlpha(0.85);
+      enemy.setData('shieldSprite', shieldSprite);
+    }
 
     if (isPolyp) {
       // Щупальца: цепочки спрайтов вокруг тела. У цветка — одиночные лепестки.
@@ -852,10 +1198,11 @@ class GameScene extends Phaser.Scene {
   }
 
   spawnPickup() {
-    // Веса: щит и скорострельность чаще, новое оружие реже
+    // Веса: щит, скорострельность и замедление чаще, новое оружие реже
     const type = Phaser.Math.RND.pick([
       'shield', 'shield', 'rapid', 'rapid',
-      'spread', 'spread', 'homing', 'orb'
+      'spread', 'spread', 'homing', 'orb', 'laser',
+      'slow', 'slow'
     ]);
     const y = Phaser.Math.Between(80, GAME_HEIGHT - 80);
     const item = this.pickups.create(GAME_WIDTH + 40, y, 'pickup-' + type);
@@ -889,9 +1236,16 @@ class GameScene extends Phaser.Scene {
         return;
       }
       const kind = b.getData('kind') || 'default';
-      if (kind === 'homing') this.steerHoming(b, dt);
+      const slowMul = this.slowMul();
+      if (kind === 'homing') {
+        this.steerHoming(b, dt);
+      } else {
+        // Скорость пули зависит от замедления времени
+        const baseSpeed = b.getData('baseSpeed');
+        if (baseSpeed) b.body.velocity.setToPolar(b.rotation, baseSpeed * slowMul);
+      }
       if (kind === 'orb') {
-        b.setScale(1.15 + Math.sin(this.elapsed * 12) * 0.08);
+        b.setScale(1.15 + Math.sin(this.gameTime * 12) * 0.08);
       }
       // Шлейф из частиц в цвет типа боеприпаса (с интервалом, не каждый кадр)
       if (now >= (b.getData('trailAt') || 0)) {
@@ -904,6 +1258,11 @@ class GameScene extends Phaser.Scene {
 
     this.enemyBullets.getChildren().forEach((b) => {
       if (!b.active) return;
+      // Кислота в замедлении летит медленнее (базовая скорость хранится в data)
+      const mul = this.slowMul();
+      const bvx = b.getData('baseVx');
+      const bvy = b.getData('baseVy');
+      if (bvx !== undefined) b.body.velocity.set(bvx * mul, bvy * mul);
       if (b.x < -40 || b.x > GAME_WIDTH + 40 || b.y < -40 || b.y > GAME_HEIGHT + 40) {
         this.deactivate(b);
       }
@@ -924,23 +1283,23 @@ class GameScene extends Phaser.Scene {
         const baseY = e.getData('baseY');
         if (behavior === 'dive') {
           // Плавно тянется к игроку по вертикали — заставляет маневрировать
-          const target = this.player.y + Math.sin(this.elapsed * 2 + phase) * 34;
+          const target = this.player.y + Math.sin(this.enemyTime * 2 + phase) * 34;
           e.y = Phaser.Math.Linear(e.y, Phaser.Math.Clamp(target, 40, GAME_HEIGHT - 40), 0.035);
         } else if (behavior === 'zigzag') {
           // Резкий треугольный зигзаг
-          const tri = (Math.asin(Math.sin(this.elapsed * 3.6 + phase)) * 2) / Math.PI;
+          const tri = (Math.asin(Math.sin(this.enemyTime * 3.6 + phase)) * 2) / Math.PI;
           e.y = baseY + tri * 36;
         } else if (behavior === 'lunge') {
           // Мелкое покачивание и периодические рывки вперёд
-          e.y = baseY + Math.sin(this.elapsed * 2.2 + phase) * 14;
+          e.y = baseY + Math.sin(this.enemyTime * 2.2 + phase) * 14;
         } else {
-          e.y = baseY + Math.sin(this.elapsed * 3 + phase) * 26;
+          e.y = baseY + Math.sin(this.enemyTime * 3 + phase) * 26;
         }
         // Мелкая дрожь крыльев/лап — поверх основной траектории
-        e.y += Math.sin(this.elapsed * 9 + phase * 2) * 1.6;
+        e.y += Math.sin(this.enemyTime * 9 + phase * 2) * 1.6;
       } else if (type === 'polyp') {
         // Сидячая тварь: медленно покачивается на месте, не маневрирует
-        e.y = e.getData('baseY') + Math.sin(this.elapsed * 1.1 + phase) *
+        e.y = e.getData('baseY') + Math.sin(this.enemyTime * 1.1 + phase) *
           (e.getData('bobAmp') || 5);
       }
 
@@ -950,12 +1309,14 @@ class GameScene extends Phaser.Scene {
         let mult = baseVx;
         if (behavior === 'lunge') {
           // Рывок: скорость пульсирует, тварь «бросается» на игрока
-          const burst = Math.max(0, Math.sin(this.elapsed * 1.7 + phase));
+          const burst = Math.max(0, Math.sin(this.enemyTime * 1.7 + phase));
           mult = baseVx * (0.7 + 0.75 * burst);
         }
         if ((e.getData('slowUntil') || 0) > now) {
           mult *= CFG.weapon.orbSlowFactor;
         }
+        // При замедлении времени враги движутся медленнее
+        mult *= this.slowMul();
         e.setVelocityX(-this.worldSpeed * mult);
       }
 
@@ -968,17 +1329,35 @@ class GameScene extends Phaser.Scene {
         this.damageEnemy(e, CFG.weapon.orbBurnDamage);
         if (!e.active) return; // сгорел — дальше по нему не идём
       }
-      // Оттенок врага по активным статусам (поджог/замедление)
+      // Поджог от лазера: пока враг горит, летят искры и огонь
+      const laserBurn = (e.getData('laserBurnUntil') || 0) > now;
+      if (laserBurn && this.laserBurnFx && now >= (e.getData('laserFxAt') || 0)) {
+        e.setData('laserFxAt', now + 40);
+        this.laserBurnFx.emitParticleAt(
+          e.x + Phaser.Math.Between(-14, 14),
+          e.y + Phaser.Math.Between(-14, 14),
+          2
+        );
+      }
+      // Оттенок врага по активным статусам (поджог/замедление/лазер)
       this.refreshStatusTint(e);
 
       // Свечение и хвост следуют за врагом
       const glow = e.getData('glow');
       if (glow && glow.active) glow.setPosition(e.x, e.y);
 
+      // Энергощит щитоносца: кольцо следует за врагом, вращается и пульсирует
+      const shieldSprite = e.getData('shieldSprite');
+      if (shieldSprite && shieldSprite.active) {
+        shieldSprite.setPosition(e.x, e.y);
+        shieldSprite.rotation += dt * 0.8;
+        shieldSprite.setAlpha(0.72 + Math.sin(this.enemyTime * 4.2 + phase) * 0.16);
+      }
+
       // «Поток»: при рывке тварь вытягивается, хвост стягивается,
       // лапы прижимаются к телу.
       const flow = behavior === 'lunge'
-        ? Math.max(0, Math.sin(this.elapsed * 1.7 + phase))
+        ? Math.max(0, Math.sin(this.enemyTime * 1.7 + phase))
         : 0;
 
       // Хвост-хлыст: по сегментам бежит волна с отставанием
@@ -995,7 +1374,7 @@ class GameScene extends Phaser.Scene {
         let py = e.y + tox * Math.sin(trot) + toy * Math.cos(trot);
         // При ускорении хвост вытягивается назад почти в струну
         let ang = (e.getData('tailBase') || 0.3) - 0.28 * flow +
-          Math.sin(this.elapsed * f * 0.45 + ph2) * 0.15;
+          Math.sin(this.enemyTime * f * 0.45 + ph2) * 0.15;
         for (let i = 0; i < segs.length; i++) {
           const seg = segs[i];
           if (!seg.active) continue;
@@ -1005,7 +1384,7 @@ class GameScene extends Phaser.Scene {
           px += Math.cos(ang) * len;
           py += Math.sin(ang) * len;
           // Волна добегает до кончика с задержкой — на конце хлестче
-          ang += Math.sin(this.elapsed * f + ph2 - (i + 1) * 0.85) * amp * (1.05 - i * 0.04);
+          ang += Math.sin(this.enemyTime * f + ph2 - (i + 1) * 0.85) * amp * (1.05 - i * 0.04);
         }
       }
 
@@ -1019,9 +1398,9 @@ class GameScene extends Phaser.Scene {
           const lrot = e.rotation || 0;
 
           // Взмах всей конечности
-          const swipe = 0.75 + 0.35 * Math.sin(this.elapsed * 1.15 + limb.phase);
+          const swipe = 0.75 + 0.35 * Math.sin(this.enemyTime * 1.15 + limb.phase);
           let ang = limb.base + lrot + 0.55 * flow +
-            Math.sin(this.elapsed * limb.freq + limb.phase) *
+            Math.sin(this.enemyTime * limb.freq + limb.phase) *
             limb.amp * (1 - 0.6 * flow) * swipe;
 
           // Плечо поворачивается вместе с корпусом
@@ -1037,7 +1416,7 @@ class GameScene extends Phaser.Scene {
 
             // Кисть с когтями живёт на своём суставе и шевелится отдельно
             const wrist = isClaw
-              ? Math.sin(this.elapsed * limb.freq * 1.9 + limb.elbowPhase) *
+              ? Math.sin(this.enemyTime * limb.freq * 1.9 + limb.elbowPhase) *
                 0.35 * (1 - 0.5 * flow)
               : 0;
 
@@ -1049,7 +1428,7 @@ class GameScene extends Phaser.Scene {
 
             // Изгиб в суставе: свой ритм, при ускорении конечность поджимается
             const bend = limb.elbow *
-              (0.5 + 0.5 * Math.sin(this.elapsed * limb.freq * 1.3 +
+              (0.5 + 0.5 * Math.sin(this.enemyTime * limb.freq * 1.3 +
                 limb.elbowPhase - si * 0.55)) +
               0.08 * flow;
             ang += bend * (1 - 0.08 * si) * 0.55 * (limb.bendSign || 1);
@@ -1060,8 +1439,8 @@ class GameScene extends Phaser.Scene {
       // Корпус: живое покачивание + наклон вперёд при ускорении
       const bf = e.getData('bodyFreq') || 2.6;
       const ba = e.getData('bodyAmp') || 0.05;
-      e.rotation = Math.sin(this.elapsed * bf + phase) * ba +
-        Math.sin(this.elapsed * bf * 0.41 + phase * 1.6) * ba * 0.5 +
+      e.rotation = Math.sin(this.enemyTime * bf + phase) * ba +
+        Math.sin(this.enemyTime * bf * 0.41 + phase * 1.6) * ba * 0.5 +
         0.07 * flow;
 
       // Щупальца сидячих тварей: цепочки качаются, как водоросли
@@ -1075,7 +1454,7 @@ class GameScene extends Phaser.Scene {
           const chain = tn.segs;
           if (!chain || !chain.length || !chain[0].active) continue;
           let ang = tn.base + trot +
-            Math.sin(this.elapsed * tn.freq + tn.phase) * tn.amp;
+            Math.sin(this.enemyTime * tn.freq + tn.phase) * tn.amp;
           let px = e.x + tn.ox * cosB - tn.oy * sinB;
           let py = e.y + tn.ox * sinB + tn.oy * cosB;
           for (let i = 0; i < chain.length; i++) {
@@ -1086,7 +1465,7 @@ class GameScene extends Phaser.Scene {
             const len = seg.displayWidth * (i === chain.length - 1 ? 0.74 : 0.86);
             px += Math.cos(ang) * len;
             py += Math.sin(ang) * len;
-            ang += Math.sin(this.elapsed * tn.freq + tn.phase - (i + 1) * 0.85) *
+            ang += Math.sin(this.enemyTime * tn.freq + tn.phase - (i + 1) * 0.85) *
               tn.amp * (1 - i * 0.1);
           }
         }
@@ -1100,9 +1479,9 @@ class GameScene extends Phaser.Scene {
         const jfreq = e.getData('jawFreq') || 1.8;
         const jphase = e.getData('jawPhase') || 0;
 
-        let target = 0.06 + 0.05 * Math.sin(this.elapsed * jfreq + jphase);
+        let target = 0.06 + 0.05 * Math.sin(this.enemyTime * jfreq + jphase);
         target += flow * 0.5;
-        target += Math.pow(Math.max(0, Math.sin(this.elapsed * 0.9 + jphase)), 8) * 0.35;
+        target += Math.pow(Math.max(0, Math.sin(this.enemyTime * 0.9 + jphase)), 8) * 0.35;
 
         // Оскал от попадания
         const snarl = e.getData('jawSnarl') || 0;
@@ -1138,19 +1517,21 @@ class GameScene extends Phaser.Scene {
 
       // Сидячая тварь стреляет, если она на экране
       if (e.getData('canShoot') && e.x < GAME_WIDTH - 40) {
-        if (this.time.now >= e.getData('nextShot')) {
+        if (this.gameTime >= e.getData('nextShot')) {
           this.enemyShoot(e);
-          e.setData('nextShot', this.time.now + Phaser.Math.Between(
+          e.setData('nextShot', this.gameTime + Phaser.Math.Between(
             Math.round(this.diff.polypShotMinMs),
             Math.round(this.diff.polypShotMaxMs)
-          ));
+          ) / 1000);
         }
       }
     });
 
-    // Бонусы за экраном
+    // Бонусы: при замедлении плывут медленнее, за экраном убираем
     this.pickups.getChildren().slice().forEach((p) => {
-      if (p.active && p.x < -50) p.destroy();
+      if (!p.active) return;
+      p.setVelocityX(-this.worldSpeed * 0.55 * this.slowMul());
+      if (p.x < -50) p.destroy();
     });
   }
 
@@ -1171,9 +1552,9 @@ class GameScene extends Phaser.Scene {
     const desired = Math.atan2(target.y - bullet.y, target.x - bullet.x);
     const turn = CFG.weapon.homingTurn * dt;
     const next = Phaser.Math.Angle.RotateTo(bullet.rotation, desired, turn);
-    const speed = bullet.body.velocity.length();
+    const speed = bullet.getData('baseSpeed') || CFG.weapon.homingSpeed;
     bullet.setRotation(next);
-    bullet.body.velocity.setToPolar(next, speed);
+    bullet.body.velocity.setToPolar(next, speed * this.slowMul());
   }
 
   enemyShoot(enemy) {
@@ -1198,10 +1579,12 @@ class GameScene extends Phaser.Scene {
     bullet.setSize(18, 10);
     // Наследуем скорость врага, чтобы пуля не зависала в воздухе
     // при стрельбе по ходу движения
-    bullet.setVelocity(
-      (dx / len) * speed + enemy.body.velocity.x,
-      (dy / len) * speed + enemy.body.velocity.y
-    );
+    const vx = (dx / len) * speed + enemy.body.velocity.x;
+    const vy = (dy / len) * speed + enemy.body.velocity.y;
+    bullet.setVelocity(vx, vy);
+    // Базовая скорость нужна для замедления времени
+    bullet.setData('baseVx', vx);
+    bullet.setData('baseVy', vy);
     // Поворот ракетки в направлении полёта
     bullet.setRotation(Math.atan2(bullet.body.velocity.y, bullet.body.velocity.x));
 
@@ -1227,6 +1610,12 @@ class GameScene extends Phaser.Scene {
   // Убирает «навесные» элементы врага: щупальца, челюсть, хвост, лапы, свечение
   destroyEnemyVisuals(enemy) {
     if (!enemy) return;
+    const shieldSprite = enemy.getData('shieldSprite');
+    if (shieldSprite) {
+      this.tweens.killTweensOf(shieldSprite);
+      if (shieldSprite.active) shieldSprite.destroy();
+      enemy.setData('shieldSprite', null);
+    }
     const glow = enemy.getData('glow');
     if (glow) {
       if (glow.active) glow.destroy();
@@ -1268,10 +1657,17 @@ class GameScene extends Phaser.Scene {
 
   // Таймеры бонусов
   updateTimers(delta) {
-    if (this.shield > 0) this.shield -= delta;
-    if (this.rapid > 0) this.rapid -= delta;
-    if (this.weapon !== 'default' && this.time.now > this.weaponUntil) {
+    // Бонусы (кроме самого замедления) идут по игровому времени
+    const slow = this.slowMul();
+    if (this.shield > 0) this.shield -= delta * slow;
+    if (this.rapid > 0) this.rapid -= delta * slow;
+    if (this.slowMo > 0) {
+      this.slowMo = Math.max(0, this.slowMo - delta);
+      if (this.slowMo === 0) Sfx.slowMoEnd();
+    }
+    if (this.weapon !== 'default' && this.gameTime > this.weaponUntil) {
       this.weapon = 'default';
+      this.hideLaserBeam();
     }
 
     // Мигание, когда бонус заканчивается
@@ -1297,16 +1693,75 @@ class GameScene extends Phaser.Scene {
     const hitY = bullet.y;
 
     this.deactivate(bullet);
-    Sfx.hit();
+    // Если у врага есть щит, звук попадания сыграет damageEnemy (щит/слом)
+    if ((enemy.getData('shieldHp') || 0) <= 0) Sfx.hit();
 
     if (kind === 'orb') this.explodeOrb(hitX, hitY, enemy);
     this.damageEnemy(enemy, damage);
   }
 
+  // Вспышка щита при попадании без слома
+  flashShield(enemy) {
+    if (!enemy || !enemy.active) return;
+    const shield = enemy.getData('shieldSprite');
+    if (shield && shield.active) {
+      shield.setTintFill(0xd9f6ff);
+      this.time.delayedCall(90, () => {
+        if (shield.active) shield.clearTint();
+      });
+    }
+    if (this.trailEmitters && this.trailEmitters.homing) {
+      this.trailEmitters.homing.emitParticleAt(enemy.x, enemy.y, 3);
+    }
+    Sfx.shieldHit();
+  }
+
+  // Слом щита: вспышка, разряд, осколки; враг остаётся без защиты
+  breakShield(enemy) {
+    if (!enemy || !enemy.active) return;
+    const shield = enemy.getData('shieldSprite');
+    enemy.setData('shieldSprite', null);
+    enemy.setData('shieldHp', 0);
+    if (shield && shield.active) {
+      this.tweens.killTweensOf(shield);
+      shield.clearTint();
+      this.tweens.add({
+        targets: shield,
+        scaleX: shield.scaleX * 1.45,
+        scaleY: shield.scaleY * 1.45,
+        alpha: 0,
+        duration: 220,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (shield.active) shield.destroy();
+        }
+      });
+    }
+    if (this.trailEmitters && this.trailEmitters.homing) {
+      this.trailEmitters.homing.emitParticleAt(enemy.x, enemy.y, 10);
+    }
+    Sfx.shieldBreak();
+  }
+
   // Вспышка от попадания + оттенок по статусам (поджог/замедление)
   damageEnemy(enemy, damage) {
     if (!enemy || !enemy.active) return;
-    const hp = (enemy.getData('hp') || 1) - damage;
+    let dmg = Math.max(0, Number(damage) || 0);
+    if (dmg <= 0) return;
+
+    // Энергощит щитоносца: сначала поглощает урон, излишек идёт в корпус
+    const shieldHp = enemy.getData('shieldHp') || 0;
+    if (shieldHp > 0) {
+      const absorbed = Math.min(shieldHp, dmg);
+      const left = shieldHp - absorbed;
+      enemy.setData('shieldHp', left);
+      dmg -= absorbed;
+      if (left <= 0) this.breakShield(enemy);
+      else this.flashShield(enemy);
+      if (dmg <= 0) return;
+    }
+
+    const hp = (enemy.getData('hp') || 1) - dmg;
     enemy.setData('hp', hp);
 
     enemy.setData('flashUntil', this.time.now + 60);
@@ -1333,10 +1788,12 @@ class GameScene extends Phaser.Scene {
     // Пока идёт белая вспышка попадания — статусный оттенок не ставим
     if (now < (enemy.getData('flashUntil') || 0)) return;
 
+    const laserBurn = (enemy.getData('laserBurnUntil') || 0) > now;
     const burning = (enemy.getData('burnTicks') || 0) > 0;
     const slowed = (enemy.getData('slowUntil') || 0) > now;
     let color = null;
-    if (burning && slowed) color = 0xffb36b;
+    if (laserBurn) color = 0xffb04a;
+    else if (burning && slowed) color = 0xffb36b;
     else if (burning) color = 0xff9a4d;
     else if (slowed) color = 0x7fd0ff;
 
@@ -1392,7 +1849,8 @@ class GameScene extends Phaser.Scene {
 
   killEnemy(enemy) {
     const type = enemy.getData('type');
-    const points = type === 'polyp' ? CFG.score.polyp : CFG.score.drone;
+    const customPoints = enemy.getData('points') || 0;
+    const points = customPoints > 0 ? customPoints : (type === 'polyp' ? CFG.score.polyp : CFG.score.drone);
     this.score += points;
     this.kills += 1;
 
@@ -1514,6 +1972,8 @@ class GameScene extends Phaser.Scene {
     if (!item.active) return;
     const type = item.getData('type');
     Sfx.pickup();
+    // Любой новый бонус оружия прерывает текущий лазерный луч
+    this.hideLaserBeam();
 
     if (type === 'shield') {
       this.shield = 6000;
@@ -1523,17 +1983,29 @@ class GameScene extends Phaser.Scene {
       this.showFloatingText(item.x, item.y, 'СКОРОСТРЕЛ', '#ffc23c');
     } else if (type === 'spread') {
       this.weapon = 'spread';
-      this.weaponUntil = this.time.now + CFG.weapon.spreadDuration;
+      this.weaponUntil = this.gameTime + CFG.weapon.spreadDuration / 1000;
       this.showFloatingText(item.x, item.y, 'ВЕЕР', '#ffd27a');
       Sfx.weaponSwitch();
     } else if (type === 'homing') {
       this.weapon = 'homing';
-      this.weaponUntil = this.time.now + CFG.weapon.homingDuration;
+      this.weaponUntil = this.gameTime + CFG.weapon.homingDuration / 1000;
       this.showFloatingText(item.x, item.y, 'САМОНАВЕДЕНИЕ', '#6fd3ff');
+      Sfx.weaponSwitch();
+    } else if (type === 'slow') {
+      // Замедление времени: враги, кислота и мир идут медленнее
+      this.slowMo = CFG.slowMo.durationMs;
+      this.showFloatingText(item.x, item.y, 'ЗАМЕДЛЕНИЕ', '#7fd0ff');
+      this.cameras.main.flash(140, 111, 211, 255);
+      Sfx.slowMoStart();
+    } else if (type === 'laser') {
+      this.weapon = 'laser';
+      this.weaponUntil = this.gameTime + CFG.weapon.laserDuration / 1000;
+      this.laserTickAt = 0;
+      this.showFloatingText(item.x, item.y, 'ЛАЗЕР', '#dcb8ff');
       Sfx.weaponSwitch();
     } else {
       this.weapon = 'orb';
-      this.weaponUntil = this.time.now + CFG.weapon.orbDuration;
+      this.weaponUntil = this.gameTime + CFG.weapon.orbDuration / 1000;
       this.showFloatingText(item.x, item.y, 'ПЛАЗМА', '#ff7a3c');
       Sfx.weaponSwitch();
     }
@@ -1624,6 +2096,7 @@ class GameScene extends Phaser.Scene {
   gameOver() {
     if (this.isOver) return;
     this.isOver = true;
+    this.hideLaserBeam();
 
     Sfx.gameOver();
     Sfx.ambientStop();
@@ -1673,6 +2146,7 @@ class GameScene extends Phaser.Scene {
 
     if (value) {
       this.physics.pause();
+      this.hideLaserBeam();
       if (this.controls.firing) this.controls.firing = false;
       this.tweens.pauseAll();
       Sfx.ambientStop();

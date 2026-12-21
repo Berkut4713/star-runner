@@ -16,6 +16,7 @@ const Sfx = {
   _lastScreech: 0,
   _ambient: null,
   _thrust: null,
+  _laser: null,
 
   init() {
     const settings = Storage.getSettings();
@@ -50,6 +51,7 @@ const Sfx = {
       this.unlock();
     } else {
       this.ambientStop();
+      this.laserStop();
     }
   },
 
@@ -549,6 +551,123 @@ const Sfx = {
     this._tone(1250, 0.04, 'sine', 0.035, 1100, now + 0.11);
   },
 
+  // Замедление времени: нисходящий «варп» и шипящий сброс
+  slowMoStart() {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this._noise(0.4, 0.09, { type: 'lowpass', freq: 2000, sweepTo: 240 });
+    this._tone(620, 0.42, 'sine', 0.08, 110, now);
+    this._tone(210, 0.46, 'triangle', 0.06, 58, now);
+    this._tone(980, 0.22, 'sine', 0.03, 320, now + 0.04);
+  },
+
+  // Окончание замедления: короткий восходящий сигнал
+  slowMoEnd() {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this._tone(150, 0.2, 'sine', 0.05, 520, now);
+    this._noise(0.1, 0.035, { type: 'highpass', freq: 2400 });
+  },
+
+  // Непрерывный гул лазерного луча: пила + квадрат + шипящий шум.
+  // Запускается при удержании огня, глушится в laserStop().
+  laserStart() {
+    if (!this.enabled || !this.ctx) return;
+    if (this._laser) return;
+    const now = this.ctx.currentTime;
+    const bus = this.ctx.createGain();
+    bus.gain.setValueAtTime(0.0001, now);
+    bus.gain.exponentialRampToValueAtTime(0.1, now + 0.04);
+    bus.connect(this.master);
+
+    // Основной тон: пила 190 Гц и квадрат 380 Гц
+    const osc1 = this.ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc1.frequency.value = 190;
+    const osc2 = this.ctx.createOscillator();
+    osc2.type = 'square';
+    osc2.frequency.value = 381;
+    const osc2Gain = this.ctx.createGain();
+    osc2Gain.gain.value = 0.28;
+    // Лёгкое дрожание частоты — «живой» луч
+    const lfo = this.ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.value = 23;
+    const lfoDepth = this.ctx.createGain();
+    lfoDepth.gain.value = 16;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(osc1.frequency);
+
+    // Шипящий слой: шум через полосовой фильтр
+    const frames = Math.floor(this.ctx.sampleRate * 1.2);
+    const buffer = this.ctx.createBuffer(1, frames, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < frames; i++) data[i] = Math.random() * 2 - 1;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buffer;
+    noise.loop = true;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 2500;
+    bp.Q.value = 1.1;
+    const noiseGain = this.ctx.createGain();
+    noiseGain.gain.value = 0.35;
+
+    const toneFilter = this.ctx.createBiquadFilter();
+    toneFilter.type = 'lowpass';
+    toneFilter.frequency.value = 2700;
+    const toneGain = this.ctx.createGain();
+    toneGain.gain.value = 0.55;
+
+    osc1.connect(toneFilter);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(toneFilter);
+    toneFilter.connect(toneGain);
+    toneGain.connect(bus);
+    noise.connect(bp);
+    bp.connect(noiseGain);
+    noiseGain.connect(bus);
+
+    osc1.start(now);
+    osc2.start(now);
+    lfo.start(now);
+    noise.start(now);
+    this._laser = { bus: bus, nodes: [osc1, osc2, lfo, noise] };
+  },
+
+  // Глушит гул лазера (при отпускании огня, паузе, смене оружия)
+  laserStop() {
+    if (!this._laser || !this.ctx) return;
+    const l = this._laser;
+    this._laser = null;
+    const now = this.ctx.currentTime;
+    try {
+      l.bus.gain.cancelScheduledValues(now);
+      l.bus.gain.setValueAtTime(Math.max(0.0001, l.bus.gain.value), now);
+      l.bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    } catch (e) {
+      // узел уже отключён
+    }
+    setTimeout(() => {
+      l.nodes.forEach((n) => {
+        try { n.stop(); } catch (e) { /* уже остановлен */ }
+      });
+      try { l.bus.disconnect(); } catch (e) { /* уже отключён */ }
+    }, 180);
+  },
+
+  // Тик лазерного луча: короткий высокий ззз-звук
+  laser() {
+    if (!this.enabled || !this.ctx) return;
+    const t = Date.now();
+    if (t - (this._lastLaser || 0) < 90) return;
+    this._lastLaser = t;
+    const now = this.ctx.currentTime;
+    this._noise(0.11, 0.045, { type: 'bandpass', freq: 3200, sweepTo: 1800, q: 2 });
+    this._tone(1450, 0.11, 'sawtooth', 0.03, 900, now);
+    this._tone(2900, 0.09, 'sine', 0.018, 2200, now);
+  },
+
   // Шум в конкретный момент времени (нужно для очереди)
   _noiseAt(duration, volume, when, opts) {
     if (!this.enabled || !this.ctx) return;
@@ -591,6 +710,24 @@ const Sfx = {
   hit() {
     this._tone(190, 0.07, 'triangle', 0.11, 110);
     this._noise(0.05, 0.06, { type: 'bandpass', freq: 900, q: 4 });
+  },
+
+  // Попадание в энергощит: короткий металлический «пинг»
+  shieldHit() {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this._tone(620, 0.07, 'sine', 0.07, 980, now);
+    this._tone(1480, 0.04, 'triangle', 0.035, 1300, now);
+    this._noise(0.04, 0.04, { type: 'highpass', freq: 2600 });
+  },
+
+  // Слом щита: разряд и падающий тон
+  shieldBreak() {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this._noise(0.2, 0.12, { type: 'bandpass', freq: 1900, sweepTo: 420 });
+    this._tone(760, 0.22, 'sawtooth', 0.07, 130, now);
+    this._tone(190, 0.16, 'triangle', 0.08, 70, now + 0.03);
   },
 
   // Взрыв ксеноморфа: кислотный всплеск и низкий грохот

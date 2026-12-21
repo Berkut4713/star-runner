@@ -31,7 +31,9 @@ const CFG = {
     minY: 80,
     maxY: GAME_HEIGHT - 70,
     speed: 470, // пикселей в секунду при полном отклонении джойстика
-    radius: 12, // радиус хитбокса
+    radius: 12, // радиус круга-индикатора щита (визуальный)
+    hitWidth: 86, // хитбокс-прямоугольник по границам корабля
+    hitHeight: 48,
     lives: 3,
     invulnMs: 1500 // неуязвимость после попадания
   },
@@ -64,7 +66,11 @@ const CFG = {
     orbBurnTickMs: 1000, // интервал тиков поджога
     orbBurnDamage: 1, // урон одного тика поджога
     orbSlowMs: 3000, // длительность замедления
-    orbSlowFactor: 0.5 // множитель скорости замедленных врагов
+    orbSlowFactor: 0.5, // множитель скорости замедленных врагов
+    // Лазерный луч: непрерывный луч на время бонуса, пробивает врагов по линии
+    laserDuration: 10000, // длительность бонуса, мс
+    laserTickMs: 130, // период урона луча, мс игрового времени
+    laserDamage: 1 // урон каждому врагу на линии за тик
   },
 
   // Мир
@@ -81,6 +87,88 @@ const CFG = {
     enemyMaxDelayMs: 1500,
     pickupMinMs: 9000,
     pickupMaxMs: 16000
+  },
+
+  // Сектора: каждые 60 с меняется сектор — название, надпись и палитра фона
+  sectors: {
+    durationSec: 60, // длительность сектора в секундах игрового времени
+    transitionMs: 5000, // плавный переход палитры между секторами (5 с)
+    bannerMs: 2800, // сколько держится большая надпись смены сектора
+    respiteMs: 1200, // короткая передышка без новых врагов после смены
+    // Палитры секторов чередуются по кругу. Цвета — для фона, туманностей,
+    // звёзд, обломков, планет, светового пятна и лёгкой цветовой дымки.
+    palettes: [
+      {
+        name: 'РУИНЫ КОЛОНИИ',
+        bg: 0x05080b,
+        nebulaA: 0x6fa8b8,
+        nebulaB: 0xa08a62,
+        nebulaAlphaA: 0.45,
+        nebulaAlphaB: 0.35,
+        glowAlpha: 0.1,
+        starTint: 0xffffff,
+        debrisTint: 0xffffff,
+        planetTint: 0xffffff,
+        wash: 0x000000,
+        washAlpha: 0
+      },
+      {
+        name: 'ЛЕДЯНОЙ ПОЯС',
+        bg: 0x04101f,
+        nebulaA: 0x3f9cff,
+        nebulaB: 0x9fd8ff,
+        nebulaAlphaA: 0.6,
+        nebulaAlphaB: 0.5,
+        glowAlpha: 0.22,
+        starTint: 0xcfe8ff,
+        debrisTint: 0xa8c8e8,
+        planetTint: 0x7fb4ff,
+        wash: 0x1a6fb0,
+        washAlpha: 0.12
+      },
+      {
+        name: 'ИЗУМРУДНЫЙ ТУМАН',
+        bg: 0x04140c,
+        nebulaA: 0x2fd67a,
+        nebulaB: 0xa8e85a,
+        nebulaAlphaA: 0.6,
+        nebulaAlphaB: 0.5,
+        glowAlpha: 0.22,
+        starTint: 0xd6ffdf,
+        debrisTint: 0xa8d8b0,
+        planetTint: 0x7fe0a0,
+        wash: 0x1a8a4a,
+        washAlpha: 0.12
+      },
+      {
+        name: 'БАГРОВАЯ ЗОНА',
+        bg: 0x1a0504,
+        nebulaA: 0xff4a3a,
+        nebulaB: 0xff8a4a,
+        nebulaAlphaA: 0.6,
+        nebulaAlphaB: 0.5,
+        glowAlpha: 0.22,
+        starTint: 0xffcfc0,
+        debrisTint: 0xd8a090,
+        planetTint: 0xff806a,
+        wash: 0xa02a18,
+        washAlpha: 0.12
+      },
+      {
+        name: 'ФИОЛЕТОВЫЙ РАЗЛОМ',
+        bg: 0x0f0620,
+        nebulaA: 0x9a5cff,
+        nebulaB: 0xe070d8,
+        nebulaAlphaA: 0.6,
+        nebulaAlphaB: 0.5,
+        glowAlpha: 0.22,
+        starTint: 0xe4d4ff,
+        debrisTint: 0xc0a8e8,
+        planetTint: 0xb090ff,
+        wash: 0x6a2ac0,
+        washAlpha: 0.12
+      }
+    ]
   },
 
   // Скрытая адаптивная сложность (один параметр skill 0..1 на профиль пилота).
@@ -113,7 +201,21 @@ const CFG = {
   score: {
     drone: 10,
     polyp: 25,
+    shielded: 25,
     distanceDivider: 40 // сколько пикселей мира = 1 метр дистанции
+  },
+
+  // Щитоносец: бегун с энергетическим щитом
+  shielded: {
+    startSec: 30, // с какой секунды игрового времени появляется
+    chance: 0.15, // доля щитоносцев среди бегунов
+    shieldHp: 2 // сколько урона держит щит
+  },
+
+  // Замедление времени (бонус): мир и враги идут медленнее, игрок — как обычно
+  slowMo: {
+    durationMs: 5000, // сколько длится замедление
+    factor: 0.45 // множитель скорости врагов/кислоты/мира (1 — без замедления)
   },
 
   // Джойстик (тач)
@@ -186,7 +288,8 @@ const CFG = {
     rapid: 0xffc23c,
     // Боеприпасы: веер стреляет тем же янтарным bullet, а у остальных свой цвет
     homing: 0x6fd3ff, // самонаведение — холодный голубой
-    orbAmmo: 0xff7a3c // плазма — красно-оранжевый
+    orbAmmo: 0xff7a3c, // плазма — красно-оранжевый
+    laser: 0xc060ff // лазер — фиолетовый луч
   },
 
   // Интерфейс: моноширинный шрифт терминала и размеры плашек

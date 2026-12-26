@@ -338,10 +338,12 @@ const Gyro = {
 
     // Нормализация с мёртвой зоной, максимальным углом и нелинейностью (expo):
     // около нуля отклик мягче — легче целиться, к краю выходит на полную скорость.
-    const maxAngle = (cfg.maxAngleDeg * Math.PI) / 180;
-    const span = Math.max(0.0001, maxAngle - dead);
+    // Предельный угол для вертикали меньше: наклон «от себя/к себе» физически
+    // удерживается в меньшем диапазоне, чем «в стороны».
     const expo = cfg.expo > 0 ? cfg.expo : 1;
-    const norm = (v) => {
+    const norm = (v, maxAngleDeg) => {
+      const maxAngle = (maxAngleDeg * Math.PI) / 180;
+      const span = Math.max(0.0001, maxAngle - dead);
       const a = Math.abs(v);
       if (a <= dead) return 0;
       const k = Math.min(1, (a - dead) / span);
@@ -351,9 +353,10 @@ const Gyro = {
 
     // Базовое сопоставление (как у большинства мобильных игр):
     // наклон в стороны (roll) — влево/вправо по экрану,
-    // наклон от себя/к себе (pitch) — вниз/вверх по экрану.
-    let gx = norm(roll);
-    let gy = norm(pitch);
+    // наклон от себя/к себе (pitch) — вверх/вниз по экрану.
+    // Верх телефона от себя — корабль вверх, к себе — вниз.
+    let gx = norm(roll, cfg.maxAngleX || 28);
+    let gy = -norm(pitch, cfg.maxAngleY || 18);
     if (this.swap) {
       const t = gx;
       gx = gy;

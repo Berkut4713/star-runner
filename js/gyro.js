@@ -3,10 +3,13 @@
 // если левая зона свободна — корабль слушается наклона телефона.
 //
 // Что важно знать:
-// - На iPhone и в Chrome на Android события orientation доступны только в secure context
-//   (https:// или http://localhost). По локальному http://192.168.x.x датчик не заработает.
+// - На iPhone и в Chrome на Android датчики доступны только в secure context
+//   (https:// или http://localhost). По локальному http://192.168.x.x не заработает.
 // - На iOS 13+ нужно разрешение пользователя: DeviceOrientationEvent.requestPermission()
-//   можно вызвать только из жеста (нажатия кнопки в меню).
+//   и DeviceMotionEvent.requestPermission() можно вызвать только из жеста (нажатия кнопки).
+// - Основной источник — события orientation (beta/gamma). Если их нет, берём
+//   акселерометр из devicemotion (вектор силы тяжести): наклон считается от нейтрали,
+//   поэтому инверсия знака на разных платформах не мешает.
 // - Оси: телефон в ландшафте повёрнут на 90 градусов, поэтому beta/gamma
 //   пересчитываются в экранные оси через угол поворота экрана.
 // - Автонастройка: нейтральное положение (ноль) запоминается автоматически
@@ -15,92 +18,140 @@
 // - Мёртвая зона и максимальный угол наклона задаются в CFG.gyro.
 
 const Gyro = {
-  // Поддерживает ли браузер датчик ориентации
-  supported: typeof window !== 'undefined' && 'DeviceOrientationEvent' in window,
+  // Поддерживает ли браузер хоть какой-то датчик наклона
+  supported:
+    typeof window !== 'undefined' &&
+    ('DeviceOrientationEvent' in window || 'DeviceMotionEvent' in window),
 
   enabled: false, // активен ли гироскоп сейчас
   hasData: false, // пришло ли уже хотя бы одно событие датчика
+  reason: 'idle', // причина текущего состояния (для подписи и диагностики)
+  source: '', // откуда пришли данные: 'orientation' или 'motion'
 
-  _listening: false, // подписаны ли на событие
-  _bound: null, // ссылка на обработчик (для снятия)
+  _listening: false, // подписаны ли на события
+  _bound: null, // обработчик deviceorientation
+  _boundMotion: null, // обработчик devicemotion
   _raw: null, // последние углы в экранных осях { roll, pitch } в радианах
   _neutral: { roll: 0, pitch: 0 }, // запомненное нейтральное положение
   _calibrated: false, // запомнена ли нейтраль
   _out: { x: 0, y: 0 }, // сглаженный вектор движения -1..1
+  _signalTimer: null, // таймер проверки, пришли ли данные после включения
+  _lastEvent: null, // последние сырые значения для диагностики
 
   // Синхронизация с настройкой из хранилища (вызывается при старте сцены)
   init() {
-    const want = this.supported && Storage.getSettings().gyro;
-    this.enabled = !!want;
-    if (this.enabled) this._listen();
-    else this._unlisten();
+    const want = !!Storage.getSettings().gyro && this.supported;
+    this.enabled = want;
+    if (this.enabled) {
+      this.reason = window.isSecureContext ? 'pending' : 'insecure';
+      this._listen();
+    } else {
+      this._unlisten();
+    }
   },
 
   // Включение по нажатию (нужно для запроса разрешения на iOS).
   // Возвращает Promise<boolean>: true — гироскоп включён.
   requestAndEnable() {
-    if (!this.supported) return Promise.resolve(false);
-    const DOE = window.DeviceOrientationEvent;
-    // requestPermission обязан вызваться сразу из обработчика касания (без await до него)
-    let request;
-    if (DOE && typeof DOE.requestPermission === 'function') {
-      try {
-        request = DOE.requestPermission();
-      } catch (e) {
-        return Promise.resolve(false);
-      }
-    } else {
-      request = Promise.resolve('granted');
+    if (!this.supported) {
+      this.reason = 'unsupported';
+      return Promise.resolve(false);
     }
-    return Promise.resolve(request)
-      .then((res) => {
-        if (res !== 'granted') {
-          try {
-            console.warn('[Star Runner] гироскоп: браузер отказал в доступе (' + res + ')');
-          } catch (e) {}
-          return false;
-        }
-        Storage.setGyro(true);
-        this.enabled = true;
-        this._calibrated = false;
-        this._out.x = 0;
-        this._out.y = 0;
-        this._listen();
-        return true;
-      })
-      .catch((e) => {
+    if (!window.isSecureContext) {
+      this.reason = 'insecure';
+      return Promise.resolve(false);
+    }
+
+    // requestPermission обязан вызываться сразу из обработчика касания (без await до него),
+    // поэтому запускаем оба запроса синхронно в этом же стеке вызовов.
+    const ask = (EventClass) => {
+      if (!EventClass) return Promise.resolve('granted');
+      if (typeof EventClass.requestPermission !== 'function') return Promise.resolve('granted');
+      try {
+        return Promise.resolve(EventClass.requestPermission()).catch(() => 'denied');
+      } catch (e) {
+        return Promise.resolve('denied');
+      }
+    };
+    const p1 = ask(window.DeviceOrientationEvent);
+    const p2 = ask(window.DeviceMotionEvent);
+
+    this.reason = 'pending';
+    return Promise.all([p1, p2]).then((results) => {
+      const granted = results.some((r) => r === 'granted');
+      if (!granted) {
+        this.reason = 'denied';
         try {
-          console.warn('[Star Runner] гироскоп: ошибка запроса разрешения: ' + (e && e.message));
-        } catch (e2) {}
+          console.warn('[Star Runner] гироскоп: доступ запрещён (' + results.join(',') + ')');
+        } catch (e) {}
         return false;
-      });
+      }
+      Storage.setGyro(true);
+      this.enabled = true;
+      this._calibrated = false;
+      this._out.x = 0;
+      this._out.y = 0;
+      this.reason = 'pending';
+      this._listen();
+      // Если через 2 секунды события так и не пришли — покажем «НЕТ СИГНАЛА»
+      this._startSignalTimer();
+      return true;
+    });
   },
 
   // Выключение гироскопа
   disable() {
     Storage.setGyro(false);
     this.enabled = false;
+    this.reason = 'idle';
     this._unlisten();
     this._out.x = 0;
     this._out.y = 0;
     this._calibrated = false;
   },
 
-  // Подписка на события датчика
+  // Проверка, поступают ли данные после включения
+  _startSignalTimer() {
+    this._stopSignalTimer();
+    this._signalTimer = setTimeout(() => {
+      this._signalTimer = null;
+      if (this.enabled && !this.hasData) {
+        this.reason = 'nosignal';
+        try {
+          console.warn('[Star Runner] гироскоп: события датчика не приходят');
+        } catch (e) {}
+      }
+    }, 2000);
+  },
+
+  _stopSignalTimer() {
+    if (this._signalTimer) {
+      clearTimeout(this._signalTimer);
+      this._signalTimer = null;
+    }
+  },
+
+  // Подписка на события датчиков
   _listen() {
     if (this._listening) return;
     if (!this._bound) this._bound = (e) => this._onOrientation(e);
+    if (!this._boundMotion) this._boundMotion = (e) => this._onMotion(e);
     window.addEventListener('deviceorientation', this._bound, false);
+    window.addEventListener('devicemotion', this._boundMotion, false);
     this._listening = true;
   },
 
   // Отписка от событий
   _unlisten() {
+    this._stopSignalTimer();
     if (!this._listening) return;
     window.removeEventListener('deviceorientation', this._bound, false);
+    window.removeEventListener('devicemotion', this._boundMotion, false);
     this._listening = false;
     this._raw = null;
     this.hasData = false;
+    this.source = '';
+    this._lastEvent = null;
   },
 
   // Запоминает текущее положение телефона как нейтральное (автокалибровка).
@@ -109,6 +160,32 @@ const Gyro = {
     this._calibrated = false;
     this._out.x = 0;
     this._out.y = 0;
+  },
+
+  // Подпись для кнопки в меню
+  menuLabel() {
+    if (Storage.getSettings().gyro) {
+      if (this.reason === 'nosignal') return 'ГИРОСКОП: НЕТ СИГНАЛА';
+      return 'ГИРОСКОП: ВКЛ';
+    }
+    if (this.reason === 'denied') return 'ГИРОСКОП: ЗАПРЕЩЕНО';
+    if (this.reason === 'insecure') return 'ГИРОСКОП: НУЖЕН HTTPS';
+    if (this.reason === 'unsupported') return 'ГИРОСКОП: НЕТ ДАТЧИКА';
+    return 'ГИРОСКОП: ВЫКЛ';
+  },
+
+  // Строка диагностики для ?debug=1
+  debugInfo() {
+    return (
+      'gyro[' +
+      'enabled=' + this.enabled +
+      ' data=' + this.hasData +
+      ' reason=' + this.reason +
+      ' source=' + (this.source || '-') +
+      ' secure=' + !!window.isSecureContext +
+      ' raw=' + (this._lastEvent ? this._lastEvent : '-') +
+      ']'
+    );
   },
 
   // Угол поворота экрана в градусах (0 — портрет, 90/270 — ландшафт)
@@ -139,12 +216,32 @@ const Gyro = {
     };
   },
 
-  // Событие датчика ориентации
+  // Событие датчика ориентации (основной источник)
   _onOrientation(e) {
     if (!this.enabled) return;
     if (e.beta === null || e.gamma === null || e.beta === undefined || e.gamma === undefined) return;
+    this._lastEvent = 'o beta=' + Math.round(e.beta) + ' gamma=' + Math.round(e.gamma);
+    this._applyUpVector(this._upVector(e.beta, e.gamma), 'orientation');
+  },
 
-    const u = this._upVector(e.beta, e.gamma);
+  // Событие акселерометра (запасной источник, если orientation молчит).
+  // Сила тяжести в системе устройства: в покое ускорение направлено «вверх» по
+  // отношению к земле, знак на разных платформах бывает разный, но при расчёте
+  // наклона от нейтрали это не важно.
+  _onMotion(e) {
+    if (!this.enabled) return;
+    if (this.source === 'orientation') return; // ориентация точнее — её не перебиваем
+    const a = e.accelerationIncludingGravity;
+    if (!a || a.x === null || a.y === null || a.z === null) return;
+    if (a.x === undefined || a.y === undefined || a.z === undefined) return;
+    const len = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    if (len < 1) return; // телефон в свободном падении — данных о наклоне нет
+    this._lastEvent = 'm ' + Math.round(a.x) + ',' + Math.round(a.y) + ',' + Math.round(a.z);
+    this._applyUpVector({ x: a.x / len, y: a.y / len, z: a.z / len }, 'motion');
+  },
+
+  // Пересчёт вектора «вверх» из осей устройства в наклон по осям экрана
+  _applyUpVector(u, source) {
     // Экранные оси в системе устройства: правая и верхняя
     const t = (this._screenAngleDeg() * Math.PI) / 180;
     const cs = Math.cos(t);
@@ -159,7 +256,12 @@ const Gyro = {
     const pitch = Math.atan2(sOut, sUp);
 
     this._raw = { roll: roll, pitch: pitch };
-    this.hasData = true;
+    this.source = source;
+    if (!this.hasData) {
+      this.hasData = true;
+      this._stopSignalTimer();
+      if (this.reason === 'pending' || this.reason === 'nosignal') this.reason = 'ok';
+    }
 
     // Автокалибровка: первое событие после включения/старта задаёт ноль
     if (!this._calibrated) {

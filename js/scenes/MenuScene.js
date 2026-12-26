@@ -78,7 +78,7 @@ class MenuScene extends Phaser.Scene {
     this.gyroButton = null;
     this._gyroBusy = false;
     if (this.isTouch()) {
-      this.gyroButton = makeButton(this, GAME_WIDTH - 120, 30, this.gyroLabel(), () => this.toggleGyro(), 210, 36).setDepth(11);
+      this.gyroButton = makeButton(this, GAME_WIDTH - 136, 30, this.gyroLabel(), () => this.toggleGyro(), 260, 36).setDepth(11);
       this._bindGyroDomClick();
     }
 
@@ -197,7 +197,7 @@ class MenuScene extends Phaser.Scene {
   }
 
   gyroLabel() {
-    return Storage.getSettings().gyro ? 'ГИРОСКОП: ВКЛ' : 'ГИРОСКОП: ВЫКЛ';
+    return Gyro.menuLabel();
   }
 
   // Нажатие на кнопку гироскопа ловим в DOM-обработчике (capture), а не в Phaser:
@@ -237,18 +237,13 @@ class MenuScene extends Phaser.Scene {
       if (caption) caption.setText(this.gyroLabel());
       return;
     }
-    // Датчик ориентации браузеры отдают только в secure context (https или localhost)
-    if (!Gyro.supported || !window.isSecureContext) {
-      if (caption) caption.setText('ГИРОСКОП: НУЖЕН HTTPS');
-      return;
-    }
     this._gyroBusy = true;
     Gyro.requestAndEnable()
       .then((ok) => {
         this._gyroBusy = false;
         // Сцена могла закрыться, пока ждали ответа, — не трогаем уничтоженный текст
         if (!caption || !caption.active) return;
-        caption.setText(ok ? this.gyroLabel() : 'ГИРОСКОП: НЕТ ДОСТУПА');
+        caption.setText(this.gyroLabel());
       })
       .catch(() => {
         this._gyroBusy = false;
@@ -284,6 +279,12 @@ class MenuScene extends Phaser.Scene {
   }
 
   update(time, delta) {
+    // Обновляем подпись кнопки гироскопа (например, если данные так и не пошли)
+    if (this.gyroButton && this.gyroButton.active) {
+      const caption = this.gyroButton.list.find((c) => c.type === 'Text');
+      const label = this.gyroLabel();
+      if (caption && caption.text !== label) caption.setText(label);
+    }
     // Фон живёт своей жизнью
     this.background.update(delta, CFG.world.speedStart);
     const shipY = 250 + Math.sin(time / 600) * 8;

@@ -88,6 +88,7 @@ if (searchParams.get('debug')) {
         ' | мир ' + GAME_WIDTH + 'x' + GAME_HEIGHT +
         ' | ' + (window.innerWidth > window.innerHeight ? 'ландшафт' : 'портрет') +
         ' | canvas ' + (document.querySelector('#game canvas') ? 'есть' : 'нет') +
+        ' | ' + (typeof Gyro !== 'undefined' ? Gyro.debugInfo() : '-') +
         ' | ' + navigator.userAgent +
         (errBox && errBox.textContent ? ' | ошибки: ' + errBox.textContent : ' | ошибок нет');
     };

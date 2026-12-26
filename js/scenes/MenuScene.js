@@ -73,13 +73,21 @@ class MenuScene extends Phaser.Scene {
     // Профиль пилота в левом верхнем углу: у каждого пилота свои рекорды и скрытая сложность
     makeButton(this, 130, 30, this.profileLabel(), () => this.openProfiles(), 240, 36).setDepth(11);
 
+    // Кнопка гироскопа — только на телефоне и только если браузер умеет датчик ориентации
+    this.gyroButton = null;
+    if (this.isTouch() && Gyro.supported) {
+      this.gyroButton = makeButton(this, GAME_WIDTH - 120, 30, this.gyroLabel(), () => this.toggleGyro(), 210, 36).setDepth(11);
+    }
+
     // Рекорд текущего пилота
     const best = Storage.getBest();
     makeText(this, cx, 498, best > 0 ? 'Лучший результат: ' + best : 'Рекордов пока нет', 16, '#9bff4d', 'center').setOrigin(0.5);
 
     // Подсказка по управлению (ниже кнопки профиля, чтобы не перекрывались)
     const hint = this.isTouch()
-      ? 'Левая часть экрана - джойстик, тап справа - стрельба'
+      ? (Storage.getSettings().gyro
+          ? 'Наклон телефона - движение, левая зона - джойстик, тап справа - стрельба'
+          : 'Левая часть экрана - джойстик, тап справа - стрельба')
       : 'WASD / стрелки - движение, мышь или пробел - стрельба';
     makeText(this, cx, 58, hint, 13, '#7d8a76', 'center').setOrigin(0.5);
 
@@ -183,6 +191,28 @@ class MenuScene extends Phaser.Scene {
 
   fxLabel() {
     return Storage.getSettings().fx ? 'ГРАФИКА: ВЫСОКАЯ' : 'ГРАФИКА: ОБЫЧНАЯ';
+  }
+
+  gyroLabel() {
+    return Storage.getSettings().gyro ? 'ГИРОСКОП: ВКЛ' : 'ГИРОСКОП: ВЫКЛ';
+  }
+
+  // Переключает гироскоп. На iPhone первый раз спросит разрешение (только из нажатия).
+  toggleGyro() {
+    if (!this.gyroButton) return;
+    const caption = this.gyroButton.list.find((c) => c.type === 'Text');
+    if (Storage.getSettings().gyro) {
+      Gyro.disable();
+      if (caption) caption.setText(this.gyroLabel());
+      return;
+    }
+    Gyro.requestAndEnable()
+      .then((ok) => {
+        // Сцена могла закрыться, пока ждали ответа, — не трогаем уничтоженный текст
+        if (!caption || !caption.active) return;
+        caption.setText(ok ? this.gyroLabel() : 'ГИРОСКОП: НЕТ ДОСТУПА');
+      })
+      .catch(() => {});
   }
 
   toggleFx() {

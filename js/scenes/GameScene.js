@@ -2155,6 +2155,8 @@ class GameScene extends Phaser.Scene {
     } else {
       this.physics.resume();
       this.tweens.resumeAll();
+      // После паузы телефон могли повернуть иначе — берём новое положение за ноль
+      if (typeof Gyro !== 'undefined') Gyro.calibrate();
       Sfx.ambientStart();
       Sfx.thrustStart();
       if (this.pauseOverlay) {

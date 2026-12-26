@@ -64,6 +64,10 @@ class Controls {
     scene.input.on('pointerup', this._onUp);
     scene.input.on('pointerupoutside', this._onUp);
 
+    // Гироскоп: подхватываем настройку и калибруемся на старте забега
+    Gyro.init();
+    Gyro.calibrate();
+
     // Убираем обработчики при уничтожении сцены
     scene.events.once('shutdown', () => this.destroy());
     scene.events.once('destroy', () => this.destroy());
@@ -181,10 +185,18 @@ class Controls {
     if (this.keys.down.isDown || this.keys.downArrow.isDown) ky += 1;
 
     if (kx !== 0 || ky !== 0) {
+      // Клавиатура важнее всего остального
       const len = Math.sqrt(kx * kx + ky * ky);
       this.vx = kx / len;
       this.vy = ky / len;
-    } else if (this.stickPointerId === null) {
+    } else if (this.stickPointerId !== null) {
+      // Палец на джойстике — джойстик важнее гироскопа (значения уже записаны в _updateStick)
+    } else if (Gyro.enabled) {
+      // Гироскоп: наклон телефона двигает корабль
+      const g = Gyro.update(this.scene.game.loop.delta);
+      this.vx = g.x;
+      this.vy = g.y;
+    } else {
       this.vx = 0;
       this.vy = 0;
     }

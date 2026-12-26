@@ -257,13 +257,14 @@ const Storage = {
 
   // --- Настройки (общие на устройство) ---
 
-  // Настройки: звук, эмбиент и пост-обработка
+  // Настройки: звук, эмбиент, пост-обработка и управление гироскопом
   getSettings() {
     const s = this._readJSON(this.SETTINGS_KEY, {});
     return {
       sound: s.sound !== false,
       ambient: s.ambient !== false,
-      fx: s.fx !== false
+      fx: s.fx !== false,
+      gyro: s.gyro === true // по умолчанию выключен
     };
   },
 
@@ -282,6 +283,12 @@ const Storage = {
   setAmbient(enabled) {
     const s = this.getSettings();
     s.ambient = !!enabled;
+    this._writeJSON(this.SETTINGS_KEY, s);
+  },
+
+  setGyro(enabled) {
+    const s = this.getSettings();
+    s.gyro = !!enabled;
     this._writeJSON(this.SETTINGS_KEY, s);
   }
 };

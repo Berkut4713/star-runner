@@ -76,8 +76,10 @@ class MenuScene extends Phaser.Scene {
     // Кнопка гироскопа — на всех тач-устройствах (если датчик недоступен,
     // при нажатии покажем подсказку про HTTPS)
     this.gyroButton = null;
+    this._gyroBusy = false;
     if (this.isTouch()) {
       this.gyroButton = makeButton(this, GAME_WIDTH - 120, 30, this.gyroLabel(), () => this.toggleGyro(), 210, 36).setDepth(11);
+      this._bindGyroDomClick();
     }
 
     // Рекорд текущего пилота
@@ -198,9 +200,37 @@ class MenuScene extends Phaser.Scene {
     return Storage.getSettings().gyro ? 'ГИРОСКОП: ВКЛ' : 'ГИРОСКОП: ВЫКЛ';
   }
 
+  // Нажатие на кнопку гироскопа ловим в DOM-обработчике (capture), а не в Phaser:
+  // Phaser обрабатывает касание уже в следующем кадре, когда жест браузера
+  // потерян, и iPhone отвечает отказом на requestPermission.
+  _bindGyroDomClick() {
+    this._gyroDomDown = (ev) => {
+      if (!this.gyroButton || ev.isPrimary === false) return;
+      const canvas = this.sys.game.canvas;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const gx = ((ev.clientX - rect.left) / rect.width) * GAME_WIDTH;
+      const gy = ((ev.clientY - rect.top) / rect.height) * GAME_HEIGHT;
+      const b = this.gyroButton;
+      if (Math.abs(gx - b.x) > b.width / 2 + 8 || Math.abs(gy - b.y) > b.height / 2 + 8) return;
+      // Касание именно кнопки: гасим событие, чтобы Phaser не обработал его второй раз
+      ev.stopPropagation();
+      ev.preventDefault();
+      Sfx.unlock();
+      Sfx.ui();
+      this.toggleGyro();
+    };
+    window.addEventListener('pointerdown', this._gyroDomDown, true);
+    this.events.once('shutdown', () => {
+      window.removeEventListener('pointerdown', this._gyroDomDown, true);
+    });
+  }
+
   // Переключает гироскоп. На iPhone первый раз спросит разрешение (только из нажатия).
   toggleGyro() {
     if (!this.gyroButton) return;
+    if (this._gyroBusy) return; // уже ждём ответа браузера
     const caption = this.gyroButton.list.find((c) => c.type === 'Text');
     if (Storage.getSettings().gyro) {
       Gyro.disable();
@@ -212,13 +242,17 @@ class MenuScene extends Phaser.Scene {
       if (caption) caption.setText('ГИРОСКОП: НУЖЕН HTTPS');
       return;
     }
+    this._gyroBusy = true;
     Gyro.requestAndEnable()
       .then((ok) => {
+        this._gyroBusy = false;
         // Сцена могла закрыться, пока ждали ответа, — не трогаем уничтоженный текст
         if (!caption || !caption.active) return;
         caption.setText(ok ? this.gyroLabel() : 'ГИРОСКОП: НЕТ ДОСТУПА');
       })
-      .catch(() => {});
+      .catch(() => {
+        this._gyroBusy = false;
+      });
   }
 
   toggleFx() {

@@ -54,7 +54,12 @@ const Gyro = {
     }
     return Promise.resolve(request)
       .then((res) => {
-        if (res !== 'granted') return false;
+        if (res !== 'granted') {
+          try {
+            console.warn('[Star Runner] гироскоп: браузер отказал в доступе (' + res + ')');
+          } catch (e) {}
+          return false;
+        }
         Storage.setGyro(true);
         this.enabled = true;
         this._calibrated = false;
@@ -63,7 +68,12 @@ const Gyro = {
         this._listen();
         return true;
       })
-      .catch(() => false);
+      .catch((e) => {
+        try {
+          console.warn('[Star Runner] гироскоп: ошибка запроса разрешения: ' + (e && e.message));
+        } catch (e2) {}
+        return false;
+      });
   },
 
   // Выключение гироскопа

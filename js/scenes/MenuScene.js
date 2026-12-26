@@ -73,9 +73,10 @@ class MenuScene extends Phaser.Scene {
     // Профиль пилота в левом верхнем углу: у каждого пилота свои рекорды и скрытая сложность
     makeButton(this, 130, 30, this.profileLabel(), () => this.openProfiles(), 240, 36).setDepth(11);
 
-    // Кнопка гироскопа — только на телефоне и только если браузер умеет датчик ориентации
+    // Кнопка гироскопа — на всех тач-устройствах (если датчик недоступен,
+    // при нажатии покажем подсказку про HTTPS)
     this.gyroButton = null;
-    if (this.isTouch() && Gyro.supported) {
+    if (this.isTouch()) {
       this.gyroButton = makeButton(this, GAME_WIDTH - 120, 30, this.gyroLabel(), () => this.toggleGyro(), 210, 36).setDepth(11);
     }
 
@@ -204,6 +205,11 @@ class MenuScene extends Phaser.Scene {
     if (Storage.getSettings().gyro) {
       Gyro.disable();
       if (caption) caption.setText(this.gyroLabel());
+      return;
+    }
+    // Датчик ориентации браузеры отдают только в secure context (https или localhost)
+    if (!Gyro.supported || !window.isSecureContext) {
+      if (caption) caption.setText('ГИРОСКОП: НУЖЕН HTTPS');
       return;
     }
     Gyro.requestAndEnable()

@@ -37,6 +37,7 @@ const Gyro = {
   _out: { x: 0, y: 0 }, // сглаженный вектор движения -1..1
   _signalTimer: null, // таймер проверки, пришли ли данные после включения
   _lastEvent: null, // последние сырые значения для диагностики
+  _lastError: null, // последняя ошибка запроса разрешения (для диагностики)
 
   // Синхронизация с настройкой из хранилища (вызывается при старте сцены)
   init() {
@@ -64,17 +65,25 @@ const Gyro = {
 
     // requestPermission обязан вызываться сразу из обработчика касания (без await до него),
     // поэтому запускаем оба запроса синхронно в этом же стеке вызовов.
-    const ask = (EventClass) => {
+    this._lastError = null;
+    const ask = (name, EventClass) => {
       if (!EventClass) return Promise.resolve('granted');
       if (typeof EventClass.requestPermission !== 'function') return Promise.resolve('granted');
       try {
-        return Promise.resolve(EventClass.requestPermission()).catch(() => 'denied');
+        return Promise.resolve(EventClass.requestPermission()).then(
+          (r) => r,
+          (err) => {
+            this._lastError = name + ':' + ((err && err.name) || 'reject') + ':' + ((err && err.message) || '');
+            return 'denied';
+          }
+        );
       } catch (e) {
+        this._lastError = name + ':sync:' + ((e && e.message) || '');
         return Promise.resolve('denied');
       }
     };
-    const p1 = ask(window.DeviceOrientationEvent);
-    const p2 = ask(window.DeviceMotionEvent);
+    const p1 = ask('orient', window.DeviceOrientationEvent);
+    const p2 = ask('motion', window.DeviceMotionEvent);
 
     this.reason = 'pending';
     return Promise.all([p1, p2]).then((results) => {
@@ -82,7 +91,9 @@ const Gyro = {
       if (!granted) {
         this.reason = 'denied';
         try {
-          console.warn('[Star Runner] гироскоп: доступ запрещён (' + results.join(',') + ')');
+          console.warn(
+            '[Star Runner] гироскоп: доступ запрещён (' + results.join(',') + ') ' + (this._lastError || '')
+          );
         } catch (e) {}
         return false;
       }
@@ -184,6 +195,7 @@ const Gyro = {
       ' source=' + (this.source || '-') +
       ' secure=' + !!window.isSecureContext +
       ' raw=' + (this._lastEvent ? this._lastEvent : '-') +
+      ' err=' + (this._lastError || '-') +
       ']'
     );
   },

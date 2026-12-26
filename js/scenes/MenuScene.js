@@ -76,11 +76,25 @@ class MenuScene extends Phaser.Scene {
     // Кнопка гироскопа — на всех тач-устройствах (если датчик недоступен,
     // при нажатии покажем подсказку про HTTPS)
     this.gyroButton = null;
+    this.screenButton = null;
     this._gyroBusy = false;
+    this._domHandlers = [];
+    this.installObjects = null;
     if (this.isTouch()) {
+      // Кнопка экрана: во весь экран; если браузер не умеет (iPhone Safari) —
+      // подсказка, как поставить игру на экран «Домой»
+      if (!this._isStandalone()) {
+        this.screenButton = makeButton(this, GAME_WIDTH - 358, 30, this.screenLabel(), () => this.toggleScreen(), 176, 36).setDepth(11);
+        this._bindDomButton(this.screenButton, () => this.toggleScreen());
+      }
       this.gyroButton = makeButton(this, GAME_WIDTH - 136, 30, this.gyroLabel(), () => this.toggleGyro(), 260, 36).setDepth(11);
-      this._bindGyroDomClick();
+      this._bindDomButton(this.gyroButton, () => this.toggleGyro());
     }
+    // Снимаем DOM-обработчики кнопок при перезапуске/закрытии меню
+    this.events.once('shutdown', () => {
+      (this._domHandlers || []).forEach((h) => window.removeEventListener(h[0], h[1], true));
+      this._domHandlers = [];
+    });
 
     // Рекорд текущего пилота
     const best = Storage.getBest();
@@ -96,12 +110,13 @@ class MenuScene extends Phaser.Scene {
 
     // Enter/пробел стартуют игру (если не открыт выбор пилота или ввод имени)
     this.input.keyboard.on('keydown-ENTER', () => {
-      if (this.profileObjects || ProfileDialog.isOpen()) return;
+      if (this.profileObjects || this.installObjects || ProfileDialog.isOpen()) return;
       this.startGame();
     });
-    // Esc закрывает окно выбора пилота
+    // Esc закрывает окна поверх меню
     this.input.keyboard.on('keydown-ESC', () => {
       if (this.profileObjects) this.closeProfiles();
+      if (this.installObjects) this.closeInstallHint();
     });
     this.input.on('pointerdown', () => Sfx.unlock());
 
@@ -200,31 +215,155 @@ class MenuScene extends Phaser.Scene {
     return Gyro.menuLabel();
   }
 
-  // Нажатие на кнопку гироскопа ловим в DOM-обработчике (capture), а не в Phaser:
+  // Проверка, попало ли событие в экранный прямоугольник кнопки
+  _hitButton(button, ev) {
+    if (!button || !button.active) return false;
+    const canvas = this.sys.game.canvas;
+    if (!canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    let cx = ev.clientX;
+    let cy = ev.clientY;
+    if ((cx === undefined || cy === undefined) && ev.changedTouches && ev.changedTouches.length) {
+      cx = ev.changedTouches[0].clientX;
+      cy = ev.changedTouches[0].clientY;
+    }
+    if (cx === undefined || cy === undefined) return false;
+    const gx = ((cx - rect.left) / rect.width) * GAME_WIDTH;
+    const gy = ((cy - rect.top) / rect.height) * GAME_HEIGHT;
+    return Math.abs(gx - button.x) <= button.width / 2 + 8 && Math.abs(gy - button.y) <= button.height / 2 + 8;
+  }
+
+  // Нажатие на верхние кнопки ловим в DOM-обработчиках (capture), а не в Phaser:
   // Phaser обрабатывает касание уже в следующем кадре, когда жест браузера
-  // потерян, и iPhone отвечает отказом на requestPermission.
-  _bindGyroDomClick() {
-    this._gyroDomDown = (ev) => {
-      if (!this.gyroButton || ev.isPrimary === false) return;
-      const canvas = this.sys.game.canvas;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const gx = ((ev.clientX - rect.left) / rect.width) * GAME_WIDTH;
-      const gy = ((ev.clientY - rect.top) / rect.height) * GAME_HEIGHT;
-      const b = this.gyroButton;
-      if (Math.abs(gx - b.x) > b.width / 2 + 8 || Math.abs(gy - b.y) > b.height / 2 + 8) return;
-      // Касание именно кнопки: гасим событие, чтобы Phaser не обработал его второй раз
-      ev.stopPropagation();
-      ev.preventDefault();
+  // потерян, и iOS отвечает отказом на requestPermission / requestFullscreen.
+  // pointerdown гасим, чтобы Phaser не обработал касание сам, а действие
+  // выполняем на touchend/click — именно они считаются пользовательским жестом в WebKit.
+  _bindDomButton(button, handler) {
+    const last = { t: 0 };
+    const fire = () => {
+      const now = Date.now();
+      if (now - last.t < 500) return; // touchend и click подряд — не дублируем
+      last.t = now;
       Sfx.unlock();
       Sfx.ui();
-      this.toggleGyro();
+      handler();
     };
-    window.addEventListener('pointerdown', this._gyroDomDown, true);
-    this.events.once('shutdown', () => {
-      window.removeEventListener('pointerdown', this._gyroDomDown, true);
+    const onDown = (ev) => {
+      if (!this._hitButton(button, ev)) return;
+      ev.stopPropagation(); // Phaser не должен видеть это касание
+      Sfx.unlock();
+    };
+    const onEnd = (ev) => {
+      if (!this._hitButton(button, ev)) return;
+      ev.stopPropagation();
+      if (ev.cancelable) ev.preventDefault();
+      fire();
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('touchstart', onDown, true);
+    window.addEventListener('touchend', onEnd, true);
+    window.addEventListener('click', onEnd, true);
+    this._domHandlers.push(
+      ['pointerdown', onDown],
+      ['touchstart', onDown],
+      ['touchend', onEnd],
+      ['click', onEnd]
+    );
+  }
+
+  // --- Полноэкранный режим и установка как приложение ---
+
+  _fullscreenAvailable() {
+    const el = document.documentElement;
+    return !!(el && (el.requestFullscreen || el.webkitRequestFullscreen));
+  }
+
+  _isFullscreen() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  _isStandalone() {
+    try {
+      if (navigator.standalone) return true;
+      if (!window.matchMedia) return false;
+      return (
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
+  screenLabel() {
+    if (!this._fullscreenAvailable()) return 'УСТАНОВИТЬ';
+    return this._isFullscreen() ? 'ЭКРАН: ВКЛ' : 'ЭКРАН: ВЫКЛ';
+  }
+
+  // Включает/выключает полноэкранный режим либо показывает подсказку установки
+  toggleScreen() {
+    if (!this._fullscreenAvailable()) {
+      this.showInstallHint();
+      return;
+    }
+    try {
+      if (this._isFullscreen()) {
+        if (document.exitFullscreen) document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } else {
+        const el = document.documentElement;
+        if (el.requestFullscreen) {
+          const p = el.requestFullscreen();
+          if (p && p.catch) p.catch(() => {});
+        } else if (el.webkitRequestFullscreen) {
+          el.webkitRequestFullscreen();
+        }
+        // В полноэкранном режиме пробуем закрепить ландшафт (Android Chrome)
+        try {
+          if (screen.orientation && screen.orientation.lock) {
+            const lp = screen.orientation.lock('landscape');
+            if (lp && lp.catch) lp.catch(() => {});
+          }
+        } catch (e) {
+          // блокировка ориентации не критична
+        }
+      }
+    } catch (e) {
+      // браузер не дал переключить режим
+    }
+  }
+
+  // Подсказка, как поставить игру на экран «Домой» (iPhone Safari)
+  showInstallHint() {
+    if (this.installObjects) return;
+    const cx = GAME_WIDTH / 2;
+    const cy = GAME_HEIGHT / 2;
+    this.installObjects = [];
+    const add = (obj, depth) => {
+      obj.setDepth(depth);
+      this.installObjects.push(obj);
+      return obj;
+    };
+    const shade = this.add.rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x020405, 0.8).setOrigin(0, 0);
+    shade.setInteractive();
+    add(shade, 110);
+    const w = 600;
+    const h = 230;
+    add(makePanel(this, cx - w / 2, cy - h / 2, w, h, { cut: 14 }), 112);
+    add(makeText(this, cx, cy - 78, 'ИГРА КАК ПРИЛОЖЕНИЕ', 22, '#ffd27a', 'center').setOrigin(0.5), 114);
+    add(makeText(this, cx, cy - 30, '1. Нажмите "Поделиться" внизу Safari', 16, '#c4d3b8', 'center').setOrigin(0.5), 114);
+    add(makeText(this, cx, cy - 2, '2. Выберите "На экран Домой"', 16, '#c4d3b8', 'center').setOrigin(0.5), 114);
+    add(makeText(this, cx, cy + 26, '3. Запускайте игру с иконки - она откроется на весь экран', 16, '#c4d3b8', 'center').setOrigin(0.5), 114);
+    add(makeButton(this, cx, cy + 78, 'ЗАКРЫТЬ', () => this.closeInstallHint(), 200, 34), 114);
+  }
+
+  closeInstallHint() {
+    if (!this.installObjects) return;
+    this.installObjects.forEach((o) => {
+      if (o && o.destroy) o.destroy();
     });
+    this.installObjects = null;
   }
 
   // Переключает гироскоп. На iPhone первый раз спросит разрешение (только из нажатия).
@@ -272,17 +411,22 @@ class MenuScene extends Phaser.Scene {
   }
 
   startGame() {
-    if (this.profileObjects || ProfileDialog.isOpen()) return;
+    if (this.profileObjects || this.installObjects || ProfileDialog.isOpen()) return;
     Sfx.unlock();
     this.cameras.main.fadeOut(220, 0, 0, 0);
     this.cameras.main.once('camerafadeoutcomplete', () => this.scene.start('Game'));
   }
 
   update(time, delta) {
-    // Обновляем подпись кнопки гироскопа (например, если данные так и не пошли)
+    // Обновляем подписи верхних кнопок (гироскоп мог не получить данные, экран — переключиться)
     if (this.gyroButton && this.gyroButton.active) {
       const caption = this.gyroButton.list.find((c) => c.type === 'Text');
       const label = this.gyroLabel();
+      if (caption && caption.text !== label) caption.setText(label);
+    }
+    if (this.screenButton && this.screenButton.active) {
+      const caption = this.screenButton.list.find((c) => c.type === 'Text');
+      const label = this.screenLabel();
       if (caption && caption.text !== label) caption.setText(label);
     }
     // Фон живёт своей жизнью

@@ -411,17 +411,21 @@ class MenuScene extends Phaser.Scene {
     grid.lineBetween(ix - ir, iy, ix + ir, iy);
     grid.lineBetween(ix, iy - ir, ix, iy + ir);
     add(grid, 114);
-    add(makeText(this, ix, iy - ir - 14, 'ВПЕРЁД', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
-    add(makeText(this, ix + ir + 36, iy, 'ВНИЗ', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
+    // Подписи сторон света индикатора: справа — вперёд (вправо по экрану), слева — назад,
+    // сверху — вверх, снизу — вниз
+    add(makeText(this, ix, iy - ir - 14, 'ВВЕРХ', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
+    add(makeText(this, ix, iy + ir + 16, 'ВНИЗ', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
+    add(makeText(this, ix + ir + 34, iy, 'ВПЕРЁД', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
+    add(makeText(this, ix - ir - 34, iy, 'НАЗАД', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
     const dot = add(
       this.add.circle(ix, iy, 9, CFG.colors.accent, 0.9).setStrokeStyle(2, CFG.colors.accentWarm, 0.9),
       116
     );
     const offText = add(
-      makeText(this, ix, iy + ir + 26, Storage.getSettings().gyro ? '' : 'Гироскоп выключен', 12, '#ffb000', 'center').setOrigin(0.5),
+      makeText(this, ix, iy - ir - 34, Storage.getSettings().gyro ? '' : 'Гироскоп выключен', 12, '#ffb000', 'center').setOrigin(0.5),
       114
     );
-    add(makeText(this, ix, cy + 132, 'Держите экран к себе, не плашмя', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
+    add(makeText(this, ix, cy + 138, 'Держите телефон горизонтально экраном к себе, не плашмя', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
 
     // Кнопки-переключатели справа
     const bx = cx + 140;

@@ -77,6 +77,9 @@ class MenuScene extends Phaser.Scene {
     // при нажатии покажем подсказку про HTTPS)
     this.gyroButton = null;
     this.screenButton = null;
+    this.settingsButton = null;
+    this.gyroSettingsObjects = null;
+    this.gyroSettingsRefs = null;
     this._gyroBusy = false;
     this._domHandlers = [];
     this.installObjects = null;
@@ -89,6 +92,11 @@ class MenuScene extends Phaser.Scene {
       }
       this.gyroButton = makeButton(this, GAME_WIDTH - 136, 30, this.gyroLabel(), () => this.toggleGyro(), 260, 36).setDepth(11);
       this._bindDomButton(this.gyroButton, () => this.toggleGyro());
+      // Кнопка настройки осей гироскопа (только если браузер умеет датчик)
+      if (Gyro.supported) {
+        this.settingsButton = makeButton(this, GAME_WIDTH - 540, 30, 'НАСТРОЙКА', () => this.openGyroSettings(), 176, 36).setDepth(11);
+        this._bindDomButton(this.settingsButton, () => this.openGyroSettings());
+      }
     }
     // Снимаем DOM-обработчики кнопок при перезапуске/закрытии меню
     this.events.once('shutdown', () => {
@@ -108,15 +116,16 @@ class MenuScene extends Phaser.Scene {
       : 'WASD / стрелки - движение, мышь или пробел - стрельба';
     makeText(this, cx, 58, hint, 13, '#7d8a76', 'center').setOrigin(0.5);
 
-    // Enter/пробел стартуют игру (если не открыт выбор пилота или ввод имени)
+    // Enter/пробел стартуют игру (если не открыто окно поверх меню)
     this.input.keyboard.on('keydown-ENTER', () => {
-      if (this.profileObjects || this.installObjects || ProfileDialog.isOpen()) return;
+      if (this.profileObjects || this.installObjects || this.gyroSettingsObjects || ProfileDialog.isOpen()) return;
       this.startGame();
     });
     // Esc закрывает окна поверх меню
     this.input.keyboard.on('keydown-ESC', () => {
       if (this.profileObjects) this.closeProfiles();
       if (this.installObjects) this.closeInstallHint();
+      if (this.gyroSettingsObjects) this.closeGyroSettings();
     });
     this.input.on('pointerdown', () => Sfx.unlock());
 
@@ -366,6 +375,116 @@ class MenuScene extends Phaser.Scene {
     this.installObjects = null;
   }
 
+  // --- Настройка гироскопа: живой индикатор наклона и переключатели осей ---
+
+  openGyroSettings() {
+    if (this.gyroSettingsObjects) return;
+    const cx = GAME_WIDTH / 2;
+    const cy = GAME_HEIGHT / 2;
+    this.gyroSettingsObjects = [];
+    const add = (obj, depth) => {
+      obj.setDepth(depth);
+      this.gyroSettingsObjects.push(obj);
+      return obj;
+    };
+
+    const shade = this.add.rectangle(0, 0, GAME_WIDTH, GAME_HEIGHT, 0x020405, 0.8).setOrigin(0, 0);
+    shade.setInteractive();
+    add(shade, 110);
+
+    const w = 680;
+    const h = 350;
+    add(makePanel(this, cx - w / 2, cy - h / 2, w, h, { cut: 14 }), 112);
+    add(makeText(this, cx, cy - 148, 'НАСТРОЙКА ГИРОСКОПА', 22, '#ffd27a', 'center').setOrigin(0.5), 114);
+    add(
+      makeText(this, cx, cy - 118, 'Наклоняйте телефон: точка должна идти туда, куда должен лететь корабль', 13, '#7d8a76', 'center').setOrigin(0.5),
+      114
+    );
+
+    // Круг-индикатор наклона слева
+    const ix = cx - 200;
+    const iy = cy + 14;
+    const ir = 82;
+    add(this.add.circle(ix, iy, ir, 0x121718, 0.85).setStrokeStyle(1.5, CFG.colors.metalLight, 0.6), 114);
+    const grid = this.add.graphics();
+    grid.lineStyle(1, CFG.colors.metalLight, 0.35);
+    grid.lineBetween(ix - ir, iy, ix + ir, iy);
+    grid.lineBetween(ix, iy - ir, ix, iy + ir);
+    add(grid, 114);
+    add(makeText(this, ix, iy - ir - 14, 'ВПЕРЁД', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
+    add(makeText(this, ix + ir + 36, iy, 'ВНИЗ', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
+    const dot = add(
+      this.add.circle(ix, iy, 9, CFG.colors.accent, 0.9).setStrokeStyle(2, CFG.colors.accentWarm, 0.9),
+      116
+    );
+    const offText = add(
+      makeText(this, ix, iy + ir + 26, Storage.getSettings().gyro ? '' : 'Гироскоп выключен', 12, '#ffb000', 'center').setOrigin(0.5),
+      114
+    );
+    add(makeText(this, ix, cy + 132, 'Держите экран к себе, не плашмя', 12, '#7d8a76', 'center').setOrigin(0.5), 114);
+
+    // Кнопки-переключатели справа
+    const bx = cx + 140;
+    const swapBtn = add(makeButton(this, bx, cy - 66, '', () => this.toggleGyroSwap(), 300, 34), 114);
+    const invXBtn = add(makeButton(this, bx, cy - 24, '', () => this.toggleGyroInvX(), 300, 34), 114);
+    const invYBtn = add(makeButton(this, bx, cy + 18, '', () => this.toggleGyroInvY(), 300, 34), 114);
+    add(makeButton(this, bx, cy + 60, 'ЗАПОМНИТЬ НОЛЬ', () => Gyro.calibrate(), 300, 34), 114);
+    add(makeButton(this, bx, cy + 118, 'ЗАКРЫТЬ', () => this.closeGyroSettings(), 200, 34), 114);
+
+    this.gyroSettingsRefs = {
+      dot: dot,
+      ix: ix,
+      iy: iy,
+      ir: ir,
+      swapBtn: swapBtn,
+      invXBtn: invXBtn,
+      invYBtn: invYBtn,
+      offText: offText
+    };
+    this.refreshGyroSettingsLabels();
+  }
+
+  refreshGyroSettingsLabels() {
+    const r = this.gyroSettingsRefs;
+    if (!r) return;
+    const s = Storage.getSettings();
+    const set = (btn, label) => {
+      const cap = btn.list.find((c) => c.type === 'Text');
+      if (cap) cap.setText(label);
+    };
+    set(r.swapBtn, 'ОСИ: ' + (s.gyroSwap ? 'ПЕРЕКЛЮЧЕНЫ' : 'ОБЫЧНЫЕ'));
+    set(r.invXBtn, 'ВПЕРЁД/НАЗАД: ' + (s.gyroInvX ? 'ИНВЕРСИЯ' : 'ОБЫЧНО'));
+    set(r.invYBtn, 'ВВЕРХ/ВНИЗ: ' + (s.gyroInvY ? 'ИНВЕРСИЯ' : 'ОБЫЧНО'));
+    if (r.offText) r.offText.setText(s.gyro ? '' : 'Гироскоп выключен');
+  }
+
+  toggleGyroSwap() {
+    Storage.setGyroSwap(!Storage.getSettings().gyroSwap);
+    Gyro.loadSettings();
+    this.refreshGyroSettingsLabels();
+  }
+
+  toggleGyroInvX() {
+    Storage.setGyroInvX(!Storage.getSettings().gyroInvX);
+    Gyro.loadSettings();
+    this.refreshGyroSettingsLabels();
+  }
+
+  toggleGyroInvY() {
+    Storage.setGyroInvY(!Storage.getSettings().gyroInvY);
+    Gyro.loadSettings();
+    this.refreshGyroSettingsLabels();
+  }
+
+  closeGyroSettings() {
+    if (!this.gyroSettingsObjects) return;
+    this.gyroSettingsObjects.forEach((o) => {
+      if (o && o.destroy) o.destroy();
+    });
+    this.gyroSettingsObjects = null;
+    this.gyroSettingsRefs = null;
+  }
+
   // Переключает гироскоп. На iPhone первый раз спросит разрешение (только из нажатия).
   toggleGyro() {
     if (!this.gyroButton) return;
@@ -411,7 +530,7 @@ class MenuScene extends Phaser.Scene {
   }
 
   startGame() {
-    if (this.profileObjects || this.installObjects || ProfileDialog.isOpen()) return;
+    if (this.profileObjects || this.installObjects || this.gyroSettingsObjects || ProfileDialog.isOpen()) return;
     Sfx.unlock();
     this.cameras.main.fadeOut(220, 0, 0, 0);
     this.cameras.main.once('camerafadeoutcomplete', () => this.scene.start('Game'));
@@ -428,6 +547,16 @@ class MenuScene extends Phaser.Scene {
       const caption = this.screenButton.list.find((c) => c.type === 'Text');
       const label = this.screenLabel();
       if (caption && caption.text !== label) caption.setText(label);
+    }
+    // Живой индикатор в окне настройки гироскопа
+    if (this.gyroSettingsObjects && this.gyroSettingsRefs) {
+      const g = Gyro.update(delta);
+      const r = this.gyroSettingsRefs;
+      if (r.dot && r.dot.active) {
+        r.dot.setPosition(r.ix + g.x * (r.ir - 14), r.iy + g.y * (r.ir - 14));
+      }
+      const s = Storage.getSettings();
+      if (r.offText) r.offText.setText(s.gyro ? '' : 'Гироскоп выключен');
     }
     // Фон живёт своей жизнью
     this.background.update(delta, CFG.world.speedStart);

@@ -264,7 +264,10 @@ const Storage = {
       sound: s.sound !== false,
       ambient: s.ambient !== false,
       fx: s.fx !== false,
-      gyro: s.gyro === true // по умолчанию выключен
+      gyro: s.gyro === true, // по умолчанию выключен
+      gyroSwap: s.gyroSwap === true, // поменять оси гироскопа местами
+      gyroInvX: s.gyroInvX === true, // инверсия вперёд/назад
+      gyroInvY: s.gyroInvY === true // инверсия вверх/вниз
     };
   },
 
@@ -289,6 +292,24 @@ const Storage = {
   setGyro(enabled) {
     const s = this.getSettings();
     s.gyro = !!enabled;
+    this._writeJSON(this.SETTINGS_KEY, s);
+  },
+
+  setGyroSwap(enabled) {
+    const s = this.getSettings();
+    s.gyroSwap = !!enabled;
+    this._writeJSON(this.SETTINGS_KEY, s);
+  },
+
+  setGyroInvX(enabled) {
+    const s = this.getSettings();
+    s.gyroInvX = !!enabled;
+    this._writeJSON(this.SETTINGS_KEY, s);
+  },
+
+  setGyroInvY(enabled) {
+    const s = this.getSettings();
+    s.gyroInvY = !!enabled;
     this._writeJSON(this.SETTINGS_KEY, s);
   }
 };

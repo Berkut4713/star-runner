@@ -10,12 +10,15 @@
 // - Основной источник — события orientation (beta/gamma). Если их нет, берём
 //   акселерометр из devicemotion (вектор силы тяжести): наклон считается от нейтрали,
 //   поэтому инверсия знака на разных платформах не мешает.
-// - Оси: телефон в ландшафте повёрнут на 90 градусов, поэтому beta/gamma
-//   пересчитываются в экранные оси через угол поворота экрана.
+// - Оси: телефон в ландшафте повёрнут на 90 градусов, поэтому вектор «вверх»
+//   переводится в экранные оси через угол поворота экрана, а углы наклона считаются
+//   как поворот вектора относительно нейтрали в двух плоскостях экрана. Это
+//   устойчивее старой формулы через atan2: не скачет, когда телефон держат плашмя.
 // - Автонастройка: нейтральное положение (ноль) запоминается автоматически
-//   при включении, старте игры и выходе из паузы; пока наклон небольшой,
-//   ноль медленно подтягивается к текущему положению (компенсация дрейфа).
-// - Мёртвая зона и максимальный угол наклона задаются в CFG.gyro.
+//   при включении, старте игры и выходе из паузы; пока наклон в пределах
+//   мёртвой зоны, ноль медленно подтягивается к текущему (компенсация дрейфа).
+// - Пользовательские настройки (перестановка осей и инверсия) хранятся в Storage
+//   и меняются в меню кнопкой НАСТРОЙКА.
 
 const Gyro = {
   // Поддерживает ли браузер хоть какой-то датчик наклона
@@ -31,20 +34,34 @@ const Gyro = {
   _listening: false, // подписаны ли на события
   _bound: null, // обработчик deviceorientation
   _boundMotion: null, // обработчик devicemotion
-  _raw: null, // последние углы в экранных осях { roll, pitch } в радианах
-  _neutral: { roll: 0, pitch: 0 }, // запомненное нейтральное положение
+  _cur: null, // текущий вектор «вверх» в экранных осях { r, u, o }
+  _neutralVec: null, // нейтральный вектор «вверх» в экранных осях
   _calibrated: false, // запомнена ли нейтраль
   _out: { x: 0, y: 0 }, // сглаженный вектор движения -1..1
   _signalTimer: null, // таймер проверки, пришли ли данные после включения
   _lastEvent: null, // последние сырые значения для диагностики
   _lastError: null, // последняя ошибка запроса разрешения (для диагностики)
 
+  // Пользовательские настройки осей (читаются из Storage)
+  swap: false, // поменять оси местами: наклон в стороны -> вперёд/назад
+  invX: false, // инвертировать движение вперёд/назад
+  invY: false, // инвертировать движение вверх/вниз
+
+  // Перечитывает пользовательские настройки осей из хранилища
+  loadSettings() {
+    const s = Storage.getSettings();
+    this.swap = !!s.gyroSwap;
+    this.invX = !!s.gyroInvX;
+    this.invY = !!s.gyroInvY;
+  },
+
   // Синхронизация с настройкой из хранилища (вызывается при старте сцены)
   init() {
+    this.loadSettings();
     const want = !!Storage.getSettings().gyro && this.supported;
     this.enabled = want;
     if (this.enabled) {
-      this.reason = window.isSecureContext ? 'pending' : 'insecure';
+      this.reason = window.isSecureContext ? (this.hasData ? 'ok' : 'pending') : 'insecure';
       this._listen();
     } else {
       this._unlisten();
@@ -100,6 +117,7 @@ const Gyro = {
       Storage.setGyro(true);
       this.enabled = true;
       this._calibrated = false;
+      this._neutralVec = null;
       this._out.x = 0;
       this._out.y = 0;
       this.reason = 'pending';
@@ -159,7 +177,9 @@ const Gyro = {
     window.removeEventListener('deviceorientation', this._bound, false);
     window.removeEventListener('devicemotion', this._boundMotion, false);
     this._listening = false;
-    this._raw = null;
+    this._cur = null;
+    this._neutralVec = null;
+    this._calibrated = false;
     this.hasData = false;
     this.source = '';
     this._lastEvent = null;
@@ -169,6 +189,7 @@ const Gyro = {
   // Вызывается при старте игры и при выходе из паузы.
   calibrate() {
     this._calibrated = false;
+    this._neutralVec = null;
     this._out.x = 0;
     this._out.y = 0;
   },
@@ -195,6 +216,7 @@ const Gyro = {
       ' source=' + (this.source || '-') +
       ' secure=' + !!window.isSecureContext +
       ' raw=' + (this._lastEvent ? this._lastEvent : '-') +
+      ' out=' + Number(this._out.x.toFixed(2)) + ',' + Number(this._out.y.toFixed(2)) +
       ' err=' + (this._lastError || '-') +
       ']'
     );
@@ -252,22 +274,17 @@ const Gyro = {
     this._applyUpVector({ x: a.x / len, y: a.y / len, z: a.z / len }, 'motion');
   },
 
-  // Пересчёт вектора «вверх» из осей устройства в наклон по осям экрана
+  // Перевод вектора «вверх» из осей устройства в экранные оси
   _applyUpVector(u, source) {
-    // Экранные оси в системе устройства: правая и верхняя
     const t = (this._screenAngleDeg() * Math.PI) / 180;
     const cs = Math.cos(t);
     const sn = Math.sin(t);
-    const sRight = u.x * cs - u.y * sn; // проекция «вверх» на правую ось экрана
-    const sUp = u.x * sn + u.y * cs; // проекция на верхнюю ось экрана
-    const sOut = u.z; // проекция на нормаль экрана (наружу)
+    // Экранные оси: r — вправо, u — вверх, o — из экрана на зрителя
+    const r = u.x * cs - u.y * sn;
+    const up = u.x * sn + u.y * cs;
+    const out = u.z;
 
-    // roll — «как руль»: наклон влево-вправо в плоскости экрана
-    // pitch — «от себя/к себе»: наклон верхнего края телефона
-    const roll = Math.atan2(-sRight, sUp);
-    const pitch = Math.atan2(sOut, sUp);
-
-    this._raw = { roll: roll, pitch: pitch };
+    this._cur = { r: r, u: up, o: out };
     this.source = source;
     if (!this.hasData) {
       this.hasData = true;
@@ -276,9 +293,8 @@ const Gyro = {
     }
 
     // Автокалибровка: первое событие после включения/старта задаёт ноль
-    if (!this._calibrated) {
-      this._neutral.roll = roll;
-      this._neutral.pitch = pitch;
+    if (!this._calibrated || !this._neutralVec) {
+      this._neutralVec = { r: r, u: up, o: out };
       this._calibrated = true;
     }
   },
@@ -286,7 +302,7 @@ const Gyro = {
   // Пересчёт в игровой вектор движения (-1..1). Вызывается каждый кадр.
   update(dtMs) {
     const out = this._out;
-    if (!this.enabled || !this._raw || !this._calibrated) {
+    if (!this.enabled || !this._cur || !this._neutralVec || !this._calibrated) {
       out.x = 0;
       out.y = 0;
       return out;
@@ -294,35 +310,56 @@ const Gyro = {
 
     const cfg = CFG.gyro;
     const dt = Math.max(0, Math.min(0.1, (dtMs || 16) / 1000));
+    const n = this._neutralVec;
+    const c = this._cur;
 
-    // Отклонение от нейтрали с приведением угла в [-pi, pi]
-    let dRoll = this._raw.roll - this._neutral.roll;
-    let dPitch = this._raw.pitch - this._neutral.pitch;
-    dRoll = Math.atan2(Math.sin(dRoll), Math.cos(dRoll));
-    dPitch = Math.atan2(Math.sin(dPitch), Math.cos(dPitch));
+    // Угол наклона вокруг нормали экрана (в плоскости «право-верх»):
+    // roll > 0 — правый край телефона опущен вниз
+    const roll = Math.atan2(n.r * c.u - n.u * c.r, n.r * c.r + n.u * c.u);
+    // Угол наклона в плоскости «верх-наружу»:
+    // pitch > 0 — верх телефона от себя (экран наклоняется к земле)
+    const pitch = Math.atan2(n.u * c.o - n.o * c.u, n.u * c.u + n.o * c.o);
 
-    // Автоподстройка нуля: пока наклон небольшой, нейтраль медленно следует
-    // за текущим положением — дрейф датчика и смена хвата не копятся.
+    // Автоподстройка нуля: пока наклон в пределах мёртвой зоны, нейтраль
+    // медленно подтягивается к текущему положению — дрейф датчика не копится.
+    const dead = (cfg.deadZoneDeg * Math.PI) / 180;
     const autoRange = (cfg.autoZeroRangeDeg * Math.PI) / 180;
     const zeroStep = Math.min(1, cfg.autoZeroRate * dt);
-    if (Math.abs(dRoll) < autoRange) this._neutral.roll += dRoll * zeroStep;
-    if (Math.abs(dPitch) < autoRange) this._neutral.pitch += dPitch * zeroStep;
+    if (Math.abs(roll) < autoRange && Math.abs(pitch) < autoRange) {
+      n.r += (c.r - n.r) * zeroStep;
+      n.u += (c.u - n.u) * zeroStep;
+      n.o += (c.o - n.o) * zeroStep;
+      // Держим нейтральный вектор единичным
+      const len = Math.sqrt(n.r * n.r + n.u * n.u + n.o * n.o) || 1;
+      n.r /= len;
+      n.u /= len;
+      n.o /= len;
+    }
 
-    // Нормализация с мёртвой зоной и максимальным углом
-    const dead = (cfg.deadZoneDeg * Math.PI) / 180;
+    // Нормализация с мёртвой зоной, максимальным углом и нелинейностью (expo):
+    // около нуля отклик мягче — легче целиться, к краю выходит на полную скорость.
     const maxAngle = (cfg.maxAngleDeg * Math.PI) / 180;
     const span = Math.max(0.0001, maxAngle - dead);
+    const expo = cfg.expo > 0 ? cfg.expo : 1;
     const norm = (v) => {
       const a = Math.abs(v);
       if (a <= dead) return 0;
       const k = Math.min(1, (a - dead) / span);
-      return v < 0 ? -k : k;
+      const val = Math.pow(k, expo);
+      return v < 0 ? -val : val;
     };
 
-    // Наклон от себя (верх телефона дальше) — вперёд;
-    // правый край вниз — корабль вниз (как будто телефон — это горизонт).
-    let gx = norm(dPitch);
-    let gy = norm(dRoll);
+    // Базовое сопоставление: наклон в стороны (roll) — вверх/вниз по экрану,
+    // наклон от себя/к себе (pitch) — вперёд/назад.
+    let gx = norm(pitch);
+    let gy = norm(roll);
+    if (this.swap) {
+      const t = gx;
+      gx = gy;
+      gy = t;
+    }
+    if (this.invX) gx = -gx;
+    if (this.invY) gy = -gy;
     if (cfg.invertX) gx = -gx;
     if (cfg.invertY) gy = -gy;
 

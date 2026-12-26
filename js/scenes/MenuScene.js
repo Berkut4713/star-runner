@@ -63,6 +63,10 @@ class MenuScene extends Phaser.Scene {
       repeat: -1
     });
 
+    // Гироскоп включён по умолчанию: подхватываем настройку уже в меню,
+    // чтобы правильно показать подпись кнопки (на iOS — «РАЗРЕШИТЬ»)
+    if (Gyro.supported) Gyro.init();
+
     // Кнопки
     makeButton(this, cx, 340, 'ИГРАТЬ', () => this.startGame(), 260, 60);
     makeButton(this, cx - 106, 402, 'РЕКОРДЫ', () => this.scene.start('Records'), 196, 44);
@@ -81,6 +85,7 @@ class MenuScene extends Phaser.Scene {
     this.gyroSettingsObjects = null;
     this.gyroSettingsRefs = null;
     this._gyroBusy = false;
+    this._autoAsking = false;
     this._domHandlers = [];
     this.installObjects = null;
     if (this.isTouch()) {
@@ -97,6 +102,9 @@ class MenuScene extends Phaser.Scene {
         this.settingsButton = makeButton(this, GAME_WIDTH - 540, 30, 'НАСТРОЙКА', () => this.openGyroSettings(), 176, 36).setDepth(11);
         this._bindDomButton(this.settingsButton, () => this.openGyroSettings());
       }
+      // На iOS разрешение спрашивается только по жесту: запрашиваем при первом
+      // касании в меню (кроме верхних кнопок), чтобы гироскоп заработал сразу
+      this._bindGyroAutoAsk();
     }
     // Снимаем DOM-обработчики кнопок при перезапуске/закрытии меню
     this.events.once('shutdown', () => {
@@ -222,6 +230,28 @@ class MenuScene extends Phaser.Scene {
 
   gyroLabel() {
     return Gyro.menuLabel();
+  }
+
+  // Автозапрос разрешения на гироскоп при первом касании меню (для iOS).
+  // Жест обязателен, поэтому спросить сразу при загрузке страницы нельзя.
+  _bindGyroAutoAsk() {
+    if (!Gyro.supported || !window.isSecureContext) return;
+    const onFirst = (ev) => {
+      if (ev.isPrimary === false) return;
+      // Касания верхних кнопок обрабатываются отдельно
+      if (this._hitButton(this.gyroButton, ev) || this._hitButton(this.settingsButton, ev) ||
+          this._hitButton(this.screenButton, ev)) return;
+      if (!Storage.getSettings().gyro) return; // гироскоп выключен пользователем
+      if (this._autoAsking || Gyro._listening || Gyro.reason === 'denied') return;
+      this._autoAsking = true;
+      Gyro.requestAndEnable().then(() => {
+        this._autoAsking = false;
+      }).catch(() => {
+        this._autoAsking = false;
+      });
+    };
+    window.addEventListener('touchend', onFirst, true);
+    this._domHandlers.push(['touchend', onFirst]);
   }
 
   // Проверка, попало ли событие в экранный прямоугольник кнопки

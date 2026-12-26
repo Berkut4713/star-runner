@@ -41,6 +41,7 @@ const Gyro = {
   _signalTimer: null, // таймер проверки, пришли ли данные после включения
   _lastEvent: null, // последние сырые значения для диагностики
   _lastError: null, // последняя ошибка запроса разрешения (для диагностики)
+  _permissionGranted: false, // разрешение уже получено в этой сессии
 
   // Пользовательские настройки осей (читаются из Storage)
   swap: false, // поменять оси местами: наклон в стороны -> вперёд/назад
@@ -116,6 +117,7 @@ const Gyro = {
       }
       Storage.setGyro(true);
       this.enabled = true;
+      this._permissionGranted = true;
       this._calibrated = false;
       this._neutralVec = null;
       this._out.x = 0;
@@ -194,10 +196,21 @@ const Gyro = {
     this._out.y = 0;
   },
 
+  // Нужно ли спрашивать разрешение у пользователя (iOS 13+)
+  _needsPermission() {
+    const DOE = window.DeviceOrientationEvent;
+    return !!(DOE && typeof DOE.requestPermission === 'function');
+  },
+
   // Подпись для кнопки в меню
   menuLabel() {
     if (Storage.getSettings().gyro) {
       if (this.reason === 'nosignal') return 'ГИРОСКОП: НЕТ СИГНАЛА';
+      if (this.reason === 'denied') return 'ГИРОСКОП: ЗАПРЕЩЕНО';
+      if (this.reason === 'insecure') return 'ГИРОСКОП: НУЖЕН HTTPS';
+      if (!this.hasData && this.reason === 'pending' && this._needsPermission() && !this._permissionGranted) {
+        return 'ГИРОСКОП: РАЗРЕШИТЬ';
+      }
       return 'ГИРОСКОП: ВКЛ';
     }
     if (this.reason === 'denied') return 'ГИРОСКОП: ЗАПРЕЩЕНО';

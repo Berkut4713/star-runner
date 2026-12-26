@@ -264,7 +264,7 @@ const Storage = {
       sound: s.sound !== false,
       ambient: s.ambient !== false,
       fx: s.fx !== false,
-      gyro: s.gyro === true, // по умолчанию выключен
+      gyro: s.gyro !== false, // по умолчанию включён (выключается кнопкой в меню)
       gyroSwap: s.gyroSwap === true, // поменять оси гироскопа местами
       gyroInvX: s.gyroInvX === true, // инверсия вперёд/назад
       gyroInvY: s.gyroInvY === true // инверсия вверх/вниз

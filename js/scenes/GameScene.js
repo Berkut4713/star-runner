@@ -1,5 +1,8 @@
 // Основная игровая сцена: раннер с авто-прокруткой мира вправо.
 
+// Экранная координата Y полоски корпуса в HUD (низ слева)
+const HUD_HP_Y = GAME_HEIGHT - 32;
+
 class GameScene extends Phaser.Scene {
   constructor() {
     super('Game');
@@ -10,7 +13,7 @@ class GameScene extends Phaser.Scene {
     this.score = 0;
     this.distance = 0; // в метрах (условных)
     this.kills = 0;
-    this.lives = CFG.player.lives;
+    this.hp = CFG.player.maxHp; // прочность корпуса (0 — корабль уничтожен)
     this.shield = 0; // миллисекунды действия щита
     this.rapid = 0; // миллисекунды действия скорострельности
     this.slowMo = 0; // миллисекунды действия замедления времени
@@ -310,7 +313,7 @@ class GameScene extends Phaser.Scene {
     // Рекорд в правом углу: короткая служебная строка
     // Строка текущего оружия из бонуса
     this.weaponText = this.add
-      .text(124, GAME_HEIGHT - 38, '', {
+      .text(212, GAME_HEIGHT - 42, '', {
         fontFamily: CFG.ui.font,
         fontSize: '13px',
         color: '#ffd27a'
@@ -320,7 +323,7 @@ class GameScene extends Phaser.Scene {
 
     // Таймер замедления времени (показывается, пока бонус активен)
     this.slowText = this.add
-      .text(124, GAME_HEIGHT - 56, '', {
+      .text(212, GAME_HEIGHT - 58, '', {
         fontFamily: CFG.ui.font,
         fontSize: '13px',
         color: '#7fd0ff'
@@ -339,10 +342,19 @@ class GameScene extends Phaser.Scene {
       .setDepth(80)
       .setScrollFactor(0);
 
-    // Иконки жизней в плашке слева снизу
-    makePanel(this, 12, GAME_HEIGHT - 46, 104, 34, { cut: 8 })
+    // Корпус в плашке слева снизу: полоска здоровья вместо иконок жизней
+    makePanel(this, 12, GAME_HEIGHT - 58, 200, 48, { cut: 8 })
       .setDepth(79)
       .setScrollFactor(0);
+    makeText(this, 22, HUD_HP_Y - 18, 'КОРПУС', 10, '#8a9a84', 'left')
+      .setOrigin(0, 0)
+      .setDepth(80)
+      .setScrollFactor(0);
+    this.hpText = makeText(this, 198, HUD_HP_Y - 18, CFG.player.maxHp + ' / ' + CFG.player.maxHp, 10, '#c4d3b8', 'right')
+      .setOrigin(1, 0)
+      .setDepth(81)
+      .setScrollFactor(0);
+    this.hpGfx = this.add.graphics().setDepth(80).setScrollFactor(0);
 
     // Большая надпись смены сектора (по центру экрана)
     this.sectorBanner = this.add
@@ -358,16 +370,7 @@ class GameScene extends Phaser.Scene {
       .setShadow(0, 0, '#ff8a00', 14, true, true)
       .setVisible(false);
 
-    this.lifeIcons = [];
-    for (let i = 0; i < CFG.player.lives; i++) {
-      const icon = this.add
-        .image(36 + i * 28, GAME_HEIGHT - 29, 'life')
-        .setTint(CFG.colors.accent)
-        .setDepth(80)
-        .setScrollFactor(0)
-        .setScale(1);
-      this.lifeIcons.push(icon);
-    }
+    this.updateHud();
   }
 
   updateHud() {
@@ -403,13 +406,29 @@ class GameScene extends Phaser.Scene {
     if (this.slowFx) {
       this.slowFx.setAlpha(slowActive ? 0.34 + 0.08 * Math.sin(this.time.now / 180) : 0);
     }
-    this.lifeIcons.forEach((icon, i) => {
-      const alive = i < this.lives;
-      icon.setVisible(true);
-      // Потерянные жизни остаются тусклыми, чтобы место не «дёргалось»
-      icon.setAlpha(alive ? 1 : 0.18);
-      icon.setTint(alive ? CFG.colors.accent : 0x3a4438);
-    });
+    // Полоска корпуса: цвет зависит от остатка (зелёный -> янтарный -> красный)
+    if (this.hpGfx) {
+      const ratio = Math.max(0, Math.min(1, this.hp / CFG.player.maxHp));
+      const x = 22;
+      const y = HUD_HP_Y;
+      const w = 176;
+      const h = 18;
+      const g = this.hpGfx;
+      g.clear();
+      g.fillStyle(0x121718, 0.9);
+      g.fillRect(x, y, w, h);
+      g.lineStyle(1.5, CFG.colors.metalLight, 0.6);
+      g.strokeRect(x, y, w, h);
+      const fillW = (w - 4) * ratio;
+      if (fillW > 0.5) {
+        const col = ratio > 0.5 ? 0x9bff4d : ratio > 0.25 ? 0xffb000 : 0xff3b30;
+        g.fillStyle(col, 1);
+        g.fillRect(x + 2, y + 2, fillW, h - 4);
+      }
+      if (this.hpText) {
+        this.hpText.setText(Math.ceil(this.hp) + ' / ' + CFG.player.maxHp);
+      }
+    }
   }
 
   // Если шейдерные планеты слишком дорогие для устройства — тихо
@@ -968,6 +987,15 @@ class GameScene extends Phaser.Scene {
     enemy.body.setAllowGravity(false);
     enemy.setData('hp', isPolyp ? 4 : 1);
     enemy.setData('type', isPolyp ? 'polyp' : 'drone');
+    // Урон при таране: полип бьёт сильнее всех, щитоносец — сильнее обычного бегуна
+    enemy.setData(
+      'ramDamage',
+      isPolyp
+        ? CFG.player.hitDamage.polyp
+        : isShield
+          ? CFG.player.hitDamage.shielded
+          : CFG.player.hitDamage.drone
+    );
     enemy.setData('shieldHp', isShield ? CFG.shielded.shieldHp : 0);
     enemy.setData('points', isShield ? CFG.score.shielded : 0);
     enemy.setData('style', pStyle ? pStyle.key : null);
@@ -1199,11 +1227,17 @@ class GameScene extends Phaser.Scene {
 
   spawnPickup() {
     // Веса: щит, скорострельность и замедление чаще, новое оружие реже
-    const type = Phaser.Math.RND.pick([
+    const weights = [
       'shield', 'shield', 'rapid', 'rapid',
       'spread', 'spread', 'homing', 'orb', 'laser',
-      'slow', 'slow'
-    ]);
+      'slow', 'slow',
+      'repair'
+    ];
+    // Ремонтный бокс выпадает чаще, когда корпус повреждён
+    if (this.hp < CFG.player.maxHp * 0.7) {
+      weights.push('repair', 'repair');
+    }
+    const type = Phaser.Math.RND.pick(weights);
     const y = Phaser.Math.Between(80, GAME_HEIGHT - 80);
     const item = this.pickups.create(GAME_WIDTH + 40, y, 'pickup-' + type);
 
@@ -1957,15 +1991,16 @@ class GameScene extends Phaser.Scene {
 
   onPlayerHitEnemy(player, enemy) {
     if (this.isOver || !enemy.active || this.isInvulnerable()) return;
-    // Таран: враг погибает, игрок теряет жизнь
+    // Таран: враг погибает, игрок теряет часть корпуса (урон зависит от врага)
+    const ramDamage = enemy.getData('ramDamage') || CFG.player.hitDamage.drone;
     this.killEnemy(enemy);
-    this.damagePlayer();
+    this.damagePlayer(ramDamage);
   }
 
   onPlayerHitBullet(player, bullet) {
     if (this.isOver || !bullet.active || this.isInvulnerable()) return;
     this.deactivate(bullet);
-    this.damagePlayer();
+    this.damagePlayer(CFG.player.hitDamage.acid);
   }
 
   onPickup(player, item) {
@@ -1975,7 +2010,14 @@ class GameScene extends Phaser.Scene {
     // Любой новый бонус оружия прерывает текущий лазерный луч
     this.hideLaserBeam();
 
-    if (type === 'shield') {
+    if (type === 'repair') {
+      // Ремонтный бокс: латает корпус, но не выше максимума
+      const before = this.hp;
+      this.hp = Math.min(CFG.player.maxHp, this.hp + CFG.player.repairAmount);
+      const healed = this.hp - before;
+      this.updateHud();
+      this.showFloatingText(item.x, item.y, healed > 0 ? 'РЕМОНТ +' + healed : 'КОРПУС ЦЕЛ', '#9bff4d');
+    } else if (type === 'shield') {
       this.shield = 6000;
       this.showFloatingText(item.x, item.y, 'ЩИТ', '#7fe3c0');
     } else if (type === 'rapid') {
@@ -2043,8 +2085,8 @@ class GameScene extends Phaser.Scene {
     });
   }
 
-  // Игрок получает урон
-  damagePlayer() {
+  // Игрок получает урон (amount — сколько единиц корпуса снимает попадание)
+  damagePlayer(amount) {
     if (this.isOver) return;
     // Щит поглощает попадание
     if (this.shield > 0) {
@@ -2056,8 +2098,10 @@ class GameScene extends Phaser.Scene {
       return;
     }
 
-    this.lives -= 1;
+    const dmg = Math.max(1, Math.round(Number(amount) || CFG.player.hitDamage.drone));
+    this.hp = Math.max(0, this.hp - dmg);
     Sfx.hurt();
+    this.showFloatingText(this.player.x, this.player.y - 34, '-' + dmg, '#ff6b5a');
     this.updateHud();
 
     // Эффекты попадания: тряска, красная вспышка и тревожная рамка
@@ -2066,12 +2110,12 @@ class GameScene extends Phaser.Scene {
     this.flashAlert();
     this.spawnExplosion(this.player.x, this.player.y, 0x6fd3ff, 10);
 
-    if (this.lives <= 0) {
+    if (this.hp <= 0) {
       this.gameOver();
       return;
     }
 
-    // Потеряли жизнь — мягко смягчаем дальнейшие спавны «на лету»
+    // Потеряли часть корпуса — мягко смягчаем дальнейшие спавны «на лету»
     this.applyQuickEase();
 
     // Неуязвимость на время: игрока нельзя задеть повторно

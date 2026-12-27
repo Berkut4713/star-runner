@@ -789,6 +789,18 @@ const Art = {
     g.fillRect(6, 16, 3, 6);
     g.generateTexture('pickup-laser', 38, 38);
     g.destroy();
+
+    // Ремонтный бокс: зелёный круг с крестом (восстанавливает корпус)
+    g = scene.make.graphics({ x: 0, y: 0, add: false });
+    g.fillStyle(0x9bff4d, 0.15);
+    g.fillCircle(19, 19, 17);
+    g.lineStyle(2, 0x9bff4d, 0.9);
+    g.strokeCircle(19, 19, 15);
+    g.fillStyle(0xdfffc8, 0.95);
+    g.fillRect(16, 9, 6, 20);
+    g.fillRect(9, 16, 20, 6);
+    g.generateTexture('pickup-repair', 38, 38);
+    g.destroy();
   },
 
   // Энергощит щитоносца: голубое кольцо с разрывами и мягким свечением

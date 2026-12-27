@@ -18,6 +18,7 @@ class GameScene extends Phaser.Scene {
     this.repairCharge = 0; // заряд ремонта: копится убийствами, полный лечит корпус
     this.comboKills = 0; // серия убийств без урона (множитель очков)
     this.bossSpawned = false; // страж текущего сектора уже появился?
+    this.bossRef = null; // живой страж сектора (для верхней полосы HP)
     // Анимация полоски корпуса: розовый хвост урона и рост лечения (мс времени старта, 0 — не идёт)
     this.hpGhostStart = 0;
     this.hpGhostFrom = 0;
@@ -384,6 +385,20 @@ class GameScene extends Phaser.Scene {
       .setScrollFactor(0);
     this.hpGfx = this.add.graphics().setDepth(80).setScrollFactor(0);
 
+    // Панель стража сектора (показывается, только пока он жив): имя и большая полоса HP
+    this.bossGfx = this.add.graphics().setDepth(84).setScrollFactor(0).setVisible(false);
+    this.bossNameText = this.add
+      .text(GAME_WIDTH / 2, 8, '', {
+        fontFamily: CFG.ui.font,
+        fontSize: '14px',
+        color: '#ff9a6a'
+      })
+      .setOrigin(0.5, 0)
+      .setDepth(85)
+      .setScrollFactor(0)
+      .setVisible(false)
+      .setShadow(0, 0, '#ff3b30', 8, true, true);
+
     // Множитель серии убийств без урона (под плашкой очков)
     this.comboText = this.add
       .text(18, 72, '', {
@@ -510,6 +525,9 @@ class GameScene extends Phaser.Scene {
         this.hpText.setText(Math.ceil(this.hp) + ' / ' + maxHp);
       }
 
+        // Верхняя полоса здоровья стража сектора
+      this.drawBossHud();
+
       // Полоска заряда ремонта (копится убийствами; полный заряд лечит)
       const need = CFG.repair.killsToCharge;
       const rRatio = Math.max(0, Math.min(1, this.repairCharge / need));
@@ -540,6 +558,42 @@ class GameScene extends Phaser.Scene {
         this.comboText.setText('');
       }
     }
+  }
+
+  // Верхняя полоса здоровья стража сектора (или скрыта, если стража нет)
+  drawBossHud() {
+    if (!this.bossGfx) return;
+    const boss = this.bossRef;
+    const alive = !!(boss && boss.active && (boss.getData('hp') || 0) > 0);
+    this.bossGfx.setVisible(alive);
+    this.bossNameText.setVisible(alive);
+    if (!alive) return;
+
+    const maxHp = boss.getData('maxHp') || CFG.miniBoss.hp;
+    const hp = Math.max(0, boss.getData('hp') || 0);
+    const ratio = Math.max(0, Math.min(1, hp / maxHp));
+    const rage = !!boss.getData('rage');
+    const w = 300;
+    const h = 14;
+    const x = Math.round(GAME_WIDTH / 2 - w / 2);
+    const y = 28;
+    const g = this.bossGfx;
+    g.clear();
+    g.fillStyle(0x121718, 0.92);
+    g.fillRect(x, y, w, h);
+    g.lineStyle(1.5, rage ? 0xff3b30 : CFG.colors.accent, 0.9);
+    g.strokeRect(x, y, w, h);
+    if (ratio > 0) {
+      g.fillStyle(rage ? 0xff3b30 : 0xff8a3c, 1);
+      g.fillRect(x + 2, y + 2, (w - 4) * ratio, h - 4);
+    }
+    // Риска половины HP (переход в ярость)
+    g.lineStyle(1, 0xffffff, 0.4);
+    g.lineBetween(x + w / 2, y, x + w / 2, y + h);
+    this.bossNameText.setText(
+      (rage ? 'СТРАЖ СЕКТОРА — ЯРОСТЬ  ' : 'СТРАЖ СЕКТОРА  ') + Math.ceil(hp) + ' / ' + maxHp
+    );
+    this.bossNameText.setColor(rage ? '#ff3b30' : '#ff9a6a');
   }
 
   // Если шейдерные планеты слишком дорогие для устройства — тихо
@@ -1068,7 +1122,12 @@ class GameScene extends Phaser.Scene {
 
   // Появление стража сектора: большой полип с веером кислоты
   spawnMiniBoss() {
-    this.spawnEnemy({ miniBoss: true });
+    const boss = this.spawnEnemy({ miniBoss: true });
+    this.bossRef = boss || null;
+    if (boss) {
+      boss.setData('nextShotKind', 'fan');
+      boss.setData('bossShotIndex', 0);
+    }
     this.showFloatingText(GAME_WIDTH - 130, GAME_HEIGHT * 0.34, 'СТРАЖ СЕКТОРА', '#ff7a3c');
     Sfx.telegraph();
   }
@@ -1144,7 +1203,7 @@ class GameScene extends Phaser.Scene {
     enemy.setData('baseY', y);
     enemy.setData('phase', Math.random() * Math.PI * 2);
     enemy.setData('nextShot', mini
-      ? this.gameTime + 1.6
+      ? this.gameTime + 2.2
       : this.gameTime + Phaser.Math.Between(
           Math.round(this.diff.polypShotMinMs),
           Math.round(this.diff.polypShotMaxMs)
@@ -1164,9 +1223,10 @@ class GameScene extends Phaser.Scene {
         (pStyle.w * this.texScale) / 2 - r,
         (pStyle.h * this.texScale) / 2 - r
       );
-      // Сидячая тварь: медленный дрейф с миром, без маневров
-      const polyBase = Phaser.Math.Linear(0.55, 0.34, sizeNorm);
-      enemy.setVelocityX(-this.worldSpeed * polyBase);
+      // Сидячая тварь: медленный дрейф с миром, без маневров.
+      // Страж сектора остаётся на экране и ведёт бой (см. updateEntities).
+      const polyBase = mini ? 0 : Phaser.Math.Linear(0.55, 0.34, sizeNorm);
+      if (polyBase) enemy.setVelocityX(-this.worldSpeed * polyBase);
       enemy.setData('baseVx', polyBase);
       enemy.setData('canShoot', true);
       // Кислота вылетает из центрального рта
@@ -1369,6 +1429,19 @@ class GameScene extends Phaser.Scene {
       alpha: 1,
       duration: 220
     });
+
+    // Маркер у правого края: подсказка, на какой высоте появится враг
+    if (!mini) {
+      const mark = this.add.rectangle(GAME_WIDTH - 8, y, 8, 34, 0xffb000, 0.85).setDepth(25);
+      this.tweens.add({
+        targets: mark,
+        alpha: 0,
+        x: GAME_WIDTH - 22,
+        duration: 420,
+        onComplete: () => mark.destroy()
+      });
+    }
+    return enemy;
   }
 
   spawnPickup() {
@@ -1450,6 +1523,12 @@ class GameScene extends Phaser.Scene {
       const bvx = b.getData('baseVx');
       const bvy = b.getData('baseVy');
       if (bvx !== undefined) b.body.velocity.set(bvx * mul, bvy * mul);
+      // Свечение следует за кислотой — так снаряд заметнее на тёмном фоне
+      const ebGlow = b.getData('glow');
+      if (ebGlow && ebGlow.active) {
+        ebGlow.setPosition(b.x, b.y);
+        ebGlow.setAlpha(0.55 + 0.25 * Math.sin(this.gameTime * 20));
+      }
       if (b.x < -40 || b.x > GAME_WIDTH + 40 || b.y < -40 || b.y > GAME_HEIGHT + 40) {
         this.deactivate(b);
       }
@@ -1499,14 +1578,44 @@ class GameScene extends Phaser.Scene {
           }
         }
       } else if (type === 'polyp') {
-        // Сидячая тварь: медленно покачивается на месте, не маневрирует
-        e.y = e.getData('baseY') + Math.sin(this.enemyTime * 1.1 + phase) *
-          (e.getData('bobAmp') || 5);
+        if (e.getData('miniBoss')) {
+          // Страж: входит в кадр, зависает справа и медленно ведёт прицел по игроку.
+          // В ярости (HP <= половины) маневрирует быстрее и меняет цвет.
+          const maxHp = e.getData('maxHp') || CFG.miniBoss.hp;
+          const hp = e.getData('hp') || 0;
+          const rage = hp > 0 && hp <= maxHp / 2;
+          if (rage && !e.getData('rage')) {
+            e.setData('rage', true);
+            this.showFloatingText(e.x, e.y - 70, 'ЯРОСТЬ', '#ff3b30');
+            this.cameras.main.shake(220, 0.01);
+            Sfx.telegraph();
+            const g0 = e.getData('glow');
+            if (g0 && g0.active) g0.setTint(0xff5a3c);
+            this.refreshStatusTint(e);
+          }
+          const holdX = GAME_WIDTH - CFG.miniBoss.holdXOffset;
+          // Плавно ведёт базу по вертикали за игроком
+          const baseY = e.getData('baseY');
+          const targetY = Phaser.Math.Clamp(this.player.y, 100, GAME_HEIGHT - 100);
+          const trackK = Math.min(1, (rage ? 1.5 : 0.7) * dt * this.slowMul());
+          const nextBase = Phaser.Math.Linear(baseY, targetY, trackK);
+          e.setData('baseY', nextBase);
+          const wantY = nextBase + Math.sin(this.enemyTime * (rage ? 1.8 : 1.1) + phase) *
+            (e.getData('bobAmp') || 6);
+          // Двигаем через скорость тела (чтобы хитбокс не расходился с картинкой):
+          // вход в кадр к точке зависания справа и плавное сопровождение по вертикали
+          e.setVelocityX(Phaser.Math.Clamp((holdX - e.x) * 1.4, -220, 60));
+          e.setVelocityY(Phaser.Math.Clamp((wantY - e.y) * 3.0, -170, 170));
+        } else {
+          // Сидячая тварь: медленно покачивается на месте, не маневрирует
+          e.y = e.getData('baseY') + Math.sin(this.enemyTime * 1.1 + phase) *
+            (e.getData('bobAmp') || 5);
+        }
       }
 
       // Замедление от плазмы: скорость врага ниже
       // (базовое движение уже посчитано, уменьшаем его перед установкой)
-      if (baseVx) {
+      if (baseVx && !e.getData('miniBoss')) {
         let mult = baseVx;
         if (behavior === 'lunge') {
           // Рывок: скорость пульсирует, тварь «бросается» на игрока
@@ -1550,6 +1659,13 @@ class GameScene extends Phaser.Scene {
       // Вспышка-телеграф атаки тоже следует за врагом
       const telGlow = e.getData('telGlow');
       if (telGlow && telGlow.active) telGlow.setPosition(e.x, e.y);
+      const telRing = e.getData('telRing');
+      if (telRing && telRing.active) telRing.setPosition(e.x, e.y);
+      // Линии прицела телеграфа: показывают, куда именно полетит кислота
+      const telLine = e.getData('telLine');
+      if (telLine && telLine.active) {
+        this.drawTelegraphLines(e, telLine);
+      }
 
       // Полоска здоровья стража сектора над его телом
       const bossBar = e.getData('bossBar');
@@ -1738,7 +1854,9 @@ class GameScene extends Phaser.Scene {
       // Сидячая тварь стреляет, если она на экране; перед плевком — телеграф
       if (e.getData('canShoot') && e.x < GAME_WIDTH - 40) {
         const nextShot = e.getData('nextShot');
-        const lead = CFG.enemyTelegraph.spitLeadSec;
+        const lead = e.getData('miniBoss')
+          ? CFG.enemyTelegraph.bossLeadSec
+          : CFG.enemyTelegraph.spitLeadSec;
         if (this.gameTime >= nextShot - lead && !e.getData('shotTel')) {
           e.setData('shotTel', true);
           this.startTelegraph(e, 0x9bff4d, lead);
@@ -1747,12 +1865,23 @@ class GameScene extends Phaser.Scene {
           this.enemyShoot(e);
           e.setData('shotTel', false);
           const isMini = !!e.getData('miniBoss');
-          const minMs = isMini ? CFG.miniBoss.shotMinMs : this.diff.polypShotMinMs;
-          const maxMs = isMini ? CFG.miniBoss.shotMaxMs : this.diff.polypShotMaxMs;
+          const rage = !!e.getData('rage');
+          const minMs = isMini
+            ? (rage ? CFG.miniBoss.rageShotMinMs : CFG.miniBoss.shotMinMs)
+            : this.diff.polypShotMinMs;
+          const maxMs = isMini
+            ? (rage ? CFG.miniBoss.rageShotMaxMs : CFG.miniBoss.shotMaxMs)
+            : this.diff.polypShotMaxMs;
           e.setData('nextShot', this.gameTime + Phaser.Math.Between(
             Math.round(minMs),
             Math.round(maxMs)
           ) / 1000);
+          if (isMini) {
+            const idx = (e.getData('bossShotIndex') || 0) + 1;
+            e.setData('bossShotIndex', idx);
+            // В ярости каждая вторая атака — кольцо кислоты во все стороны
+            e.setData('nextShotKind', rage && idx % 2 === 1 ? 'ring' : 'fan');
+          }
         }
       }
     });
@@ -1787,35 +1916,40 @@ class GameScene extends Phaser.Scene {
     bullet.body.velocity.setToPolar(next, speed * this.slowMul());
   }
 
-  enemyShoot(enemy) {
+  // План выстрела врага: обычный полип — одна капля в игрока,
+  // страж — веер (3, в ярости 5) или кольцо из 8 капель
+  enemyShotAngles(enemy) {
     const dx = this.player.x - enemy.x;
     const dy = this.player.y - enemy.y;
-    const len = Math.sqrt(dx * dx + dy * dy) || 1;
+    const baseAng = Math.atan2(dy, dx);
+    if (!enemy.getData('miniBoss')) return { baseAng: baseAng, angles: [baseAng] };
+    const rage = !!enemy.getData('rage');
+    if (enemy.getData('nextShotKind') === 'ring') {
+      const n = CFG.miniBoss.acidRingCount || 8;
+      const angles = [];
+      for (let i = 0; i < n; i++) angles.push(baseAng + (Math.PI * 2 * i) / n);
+      return { baseAng: baseAng, angles: angles };
+    }
+    const fan = rage ? CFG.miniBoss.acidFanRage : CFG.miniBoss.acidFan;
+    return { baseAng: baseAng, angles: fan.map((o) => baseAng + o) };
+  }
+
+  enemyShoot(enemy) {
     // Скорость пули растёт с миром — иначе при стрельбе вправо
     // (по ходу мира) пуля может зависать на месте.
     // Множитель кислоты зависит от скрытой сложности.
     const speed = (350 + this.worldSpeed * 0.5) * this.diff.acidSpeedMul;
-    const baseAng = Math.atan2(dy, dx);
+    const plan = this.enemyShotAngles(enemy);
+    const baseAng = plan.baseAng;
 
     // Вылет из пасти: точка смещена в сторону игрока.
     // У сидячих тварей рот в центре тела, поэтому смещение небольшое.
     const muzzle = enemy.getData('muzzle') || 20;
-    const isMini = !!enemy.getData('miniBoss');
-    // Страж сектора плюёт веером из трёх капель
-    const fan = isMini ? CFG.miniBoss.acidFan : [0];
 
-    // Телеграф отработал — убираем предупреждающую вспышку
-    const tg = enemy.getData('telGlow');
-    if (tg) {
-      if (tg.active) {
-        this.tweens.killTweensOf(tg);
-        tg.destroy();
-      }
-      enemy.setData('telGlow', null);
-    }
+    // Телеграф отработал — убираем предупреждающие элементы
+    this.clearTelegraph(enemy);
 
-    fan.forEach((off) => {
-      const ang = baseAng + off;
+    plan.angles.forEach((ang) => {
       const ux = Math.cos(ang);
       const uy = Math.sin(ang);
       const spawnX = enemy.x + ux * muzzle;
@@ -1835,6 +1969,15 @@ class GameScene extends Phaser.Scene {
       bullet.setData('baseVy', vy);
       // Поворот ракетки в направлении полёта
       bullet.setRotation(Math.atan2(bullet.body.velocity.y, bullet.body.velocity.x));
+      // Яркое зелёное свечение вокруг кислоты — снаряд хорошо видно
+      const glow = this.add
+        .image(spawnX, spawnY, 'glow')
+        .setDepth(14)
+        .setTint(0x9bff4d)
+        .setAlpha(0.7)
+        .setScale(0.42)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      bullet.setData('glow', glow);
     });
 
     Sfx.enemyShoot();
@@ -1858,36 +2001,110 @@ class GameScene extends Phaser.Scene {
     });
   }
 
-  // Телеграф атаки: короткая вспышка-предупреждение на враге + звук
+  // Телеграф атаки: яркая вспышка + пульсирующее кольцо + линии прицела.
+  // Линии показывают, куда именно полетит кислота (веер/кольцо у стража).
   startTelegraph(enemy, color, durationSec) {
     if (!enemy || !enemy.active) return;
-    const old = enemy.getData('telGlow');
-    if (old && old.active) {
-      this.tweens.killTweensOf(old);
-      old.destroy();
-    }
+    this.clearTelegraph(enemy);
+
+    const durMs = Math.max(80, (durationSec || 0.4) * 1000);
+    const isMini = !!enemy.getData('miniBoss');
+    const sizeNorm = enemy.getData('sizeFactor') || 1;
+    const ringR = Math.max(34, 40 * sizeNorm);
+    const col = color || 0xffb000;
+
     const glow = this.add
       .image(enemy.x, enemy.y, 'glow')
       .setDepth(19)
-      .setTint(color || 0xffb000)
+      .setTint(col)
       .setAlpha(0)
-      .setScale(0.3)
+      .setScale(0.4)
       .setBlendMode(Phaser.BlendModes.ADD);
     this.tweens.add({
       targets: glow,
-      alpha: 0.85,
-      scale: 0.7,
-      duration: Math.max(80, (durationSec || 0.4) * 1000),
-      ease: 'Quad.easeIn',
-      onComplete: () => {
-        if (glow.active) glow.destroy();
-        if (enemy && enemy.active && enemy.getData('telGlow') === glow) {
-          enemy.setData('telGlow', null);
-        }
-      }
+      alpha: 0.95,
+      scale: 1.15,
+      duration: durMs,
+      ease: 'Quad.easeIn'
     });
+
+    // Пульсирующее кольцо-обводка: видно даже краем глаза
+    const ring = this.add
+      .circle(enemy.x, enemy.y, ringR, col, 0.08)
+      .setStrokeStyle(3, col, 0.9)
+      .setDepth(19)
+      .setAlpha(0)
+      .setScale(0.55);
+    this.tweens.add({
+      targets: ring,
+      alpha: 0.95,
+      scale: 1.25,
+      duration: durMs,
+      ease: 'Sine.easeIn'
+    });
+
+    // Линии прицела (для стреляющих врагов)
+    let lines = null;
+    if (enemy.getData('canShoot')) {
+      lines = this.add.graphics().setDepth(18);
+      enemy.setData('telLine', lines);
+      enemy.setData('telLineColor', col);
+    }
+
+    const onDone = () => {
+      if (glow.active) glow.destroy();
+      if (ring.active) ring.destroy();
+      if (enemy && enemy.active && enemy.getData('telGlow') === glow) {
+        this.clearTelegraph(enemy);
+      }
+    };
+    this.time.delayedCall(durMs, onDone);
+    // Таймер на случай, если врага убьют раньше (destroyEnemyVisuals всё уберёт)
     enemy.setData('telGlow', glow);
+    enemy.setData('telRing', ring);
+    if (lines) enemy.setData('telLine', lines);
     Sfx.telegraph();
+    if (isMini) Sfx.screech();
+  }
+
+  // Рисует линии прицела телеграфа по актуальному плану выстрела
+  drawTelegraphLines(enemy, g) {
+    const plan = this.enemyShotAngles(enemy);
+    const muzzle = enemy.getData('muzzle') || 20;
+    const length = enemy.getData('miniBoss') ? 520 : 340;
+    const col = enemy.getData('telLineColor') || 0x9bff4d;
+    const pulse = 0.45 + 0.35 * Math.sin(this.gameTime * 22);
+    g.clear();
+    g.lineStyle(2, col, pulse);
+    plan.angles.forEach((ang) => {
+      const ux = Math.cos(ang);
+      const uy = Math.sin(ang);
+      const sx = enemy.x + ux * muzzle;
+      const sy = enemy.y + uy * muzzle;
+      g.lineBetween(sx, sy, sx + ux * length, sy + uy * length);
+    });
+  }
+
+  // Убирает все элементы телеграфа с врага
+  clearTelegraph(enemy) {
+    if (!enemy) return;
+    const glow = enemy.getData('telGlow');
+    if (glow) {
+      this.tweens.killTweensOf(glow);
+      if (glow.active) glow.destroy();
+      enemy.setData('telGlow', null);
+    }
+    const ring = enemy.getData('telRing');
+    if (ring) {
+      this.tweens.killTweensOf(ring);
+      if (ring.active) ring.destroy();
+      enemy.setData('telRing', null);
+    }
+    const lines = enemy.getData('telLine');
+    if (lines) {
+      if (lines.active) lines.destroy();
+      enemy.setData('telLine', null);
+    }
   }
 
   // Убирает «навесные» элементы врага: щупальца, челюсть, хвост, лапы, свечение
@@ -1904,12 +2121,7 @@ class GameScene extends Phaser.Scene {
       if (glow.active) glow.destroy();
       enemy.setData('glow', null);
     }
-    const telGlow = enemy.getData('telGlow');
-    if (telGlow) {
-      this.tweens.killTweensOf(telGlow);
-      if (telGlow.active) telGlow.destroy();
-      enemy.setData('telGlow', null);
-    }
+    this.clearTelegraph(enemy);
     const bossBar = enemy.getData('bossBar');
     if (bossBar) {
       if (bossBar.active) bossBar.destroy();
@@ -2090,6 +2302,7 @@ class GameScene extends Phaser.Scene {
     else if (burning && slowed) color = 0xffb36b;
     else if (burning) color = 0xff9a4d;
     else if (slowed) color = 0x7fd0ff;
+    else if (enemy.getData('miniBoss') && enemy.getData('rage')) color = 0xff8a6a;
 
     const prev = enemy.getData('statusTint');
     const prevColor = prev === undefined ? null : prev;
@@ -2193,9 +2406,25 @@ class GameScene extends Phaser.Scene {
     if (clean) {
       this.addRepairCharge(type === 'polyp' ? CFG.repair.polypCharge : 1);
     }
-    // Со стража сектора всегда падает ремонтный бокс
+    // Со стража сектора — большое вознаграждение: ремонт и случайное оружие
     if (isMini) {
       this.spawnPickupItem('repair', enemy.x, enemy.y);
+      const bonus = Phaser.Math.RND.pick(['spread', 'homing', 'orb', 'laser', 'slow']);
+      this.spawnPickupItem(bonus, enemy.x - 20, enemy.y + 26);
+      // Эффектная гибель: несколько взрывов, тряска и вспышка
+      this.cameras.main.shake(340, 0.016);
+      this.cameras.main.flash(220, 255, 170, 90);
+      this.flashAlert();
+      const bx = enemy.x;
+      const by = enemy.y;
+      for (let i = 0; i < 5; i++) {
+        const ox = Phaser.Math.Between(-70, 70);
+        const oy = Phaser.Math.Between(-60, 60);
+        this.time.delayedCall(i * 110, () => {
+          this.spawnExplosion(bx + ox, by + oy, i % 2 ? 0xffb000 : 0x9bff4d, 16);
+        });
+      }
+      if (this.bossRef === enemy) this.bossRef = null;
     }
 
     this.spawnExplosion(enemy.x, enemy.y, type === 'polyp' ? 0x8aff3a : 0x9bff4d, type === 'polyp' ? 18 : 10);
@@ -2575,6 +2804,9 @@ class GameScene extends Phaser.Scene {
   // Освобождение пули из группы
   deactivate(bullet) {
     if (!bullet) return;
+    const glow = bullet.getData && bullet.getData('glow');
+    if (glow && glow.active) glow.destroy();
+    if (bullet.setData) bullet.setData('glow', null);
     bullet.setActive(false).setVisible(false);
     if (bullet.body) bullet.body.stop();
     bullet.setPosition(-100, -100);

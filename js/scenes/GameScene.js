@@ -1,8 +1,8 @@
 // Основная игровая сцена: раннер с авто-прокруткой мира вправо.
 
 // Экранные координаты полосок в HUD (низ слева): корпус и заряд ремонта
-const HUD_HP_Y = GAME_HEIGHT - 52;
-const HUD_REPAIR_Y = GAME_HEIGHT - 23;
+const HUD_HP_Y = GAME_HEIGHT - 60;
+const HUD_REPAIR_Y = GAME_HEIGHT - 28;
 
 class GameScene extends Phaser.Scene {
   constructor() {
@@ -90,6 +90,19 @@ class GameScene extends Phaser.Scene {
     this.trackerAt = 0;
     Sfx.ambientStart();
     Sfx.thrustStart();
+
+    // Шлейф рывка бегунов: вытянутые искры-полосы, остающиеся позади
+    this.lungeEmitter = this.add.particles(0, 0, 'streak', {
+      lifespan: { min: 180, max: 280 },
+      speedX: { min: 70, max: 170 },
+      speedY: { min: -16, max: 16 },
+      scaleX: { start: 1.05, end: 0.25 },
+      scaleY: { start: 0.9, end: 0.2 },
+      alpha: { start: 0.85, end: 0 },
+      tint: [0xffb000, 0xff8a3c, 0xffe0a0],
+      blendMode: 'ADD',
+      emitting: false
+    }).setDepth(17.5);
 
     // --- Физика: своя аркада без столкновений с миром ---
     this.physics.world.setBounds(0, 0, GAME_WIDTH, GAME_HEIGHT);
@@ -363,23 +376,23 @@ class GameScene extends Phaser.Scene {
       .setDepth(80)
       .setScrollFactor(0);
 
-    // Корпус и заряд ремонта в плашке слева снизу
-    makePanel(this, 12, GAME_HEIGHT - 70, 200, 60, { cut: 8 })
+    // Корпус и заряд ремонта в плашке слева снизу (полоска ремонта заметная)
+    makePanel(this, 12, GAME_HEIGHT - 80, 200, 70, { cut: 8 })
       .setDepth(79)
       .setScrollFactor(0);
-    makeText(this, 22, GAME_HEIGHT - 66, 'КОРПУС', 10, '#8a9a84', 'left')
+    makeText(this, 22, GAME_HEIGHT - 76, 'КОРПУС', 10, '#8a9a84', 'left')
       .setOrigin(0, 0)
       .setDepth(80)
       .setScrollFactor(0);
-    this.hpText = makeText(this, 198, GAME_HEIGHT - 66, CFG.player.maxHp + ' / ' + CFG.player.maxHp, 10, '#c4d3b8', 'right')
+    this.hpText = makeText(this, 198, GAME_HEIGHT - 76, CFG.player.maxHp + ' / ' + CFG.player.maxHp, 10, '#c4d3b8', 'right')
       .setOrigin(1, 0)
       .setDepth(81)
       .setScrollFactor(0);
-    makeText(this, 22, HUD_REPAIR_Y - 12, 'РЕМОНТ', 9, '#7d8a76', 'left')
+    makeText(this, 22, HUD_REPAIR_Y - 14, 'РЕМОНТ', 10, '#a9b8a0', 'left')
       .setOrigin(0, 0)
       .setDepth(80)
       .setScrollFactor(0);
-    this.repairText = makeText(this, 198, HUD_REPAIR_Y - 12, '0 / ' + CFG.repair.killsToCharge, 9, '#c4d3b8', 'right')
+    this.repairText = makeText(this, 198, HUD_REPAIR_Y - 14, '0 / ' + CFG.repair.killsToCharge, 10, '#ffd27a', 'right')
       .setOrigin(1, 0)
       .setDepth(81)
       .setScrollFactor(0);
@@ -528,23 +541,36 @@ class GameScene extends Phaser.Scene {
         // Верхняя полоса здоровья стража сектора
       this.drawBossHud();
 
-      // Полоска заряда ремонта (копится убийствами; полный заряд лечит)
+      // Полоска заряда ремонта: высокая, яркая, с делениями и пульсацией при готовности
       const need = CFG.repair.killsToCharge;
       const rRatio = Math.max(0, Math.min(1, this.repairCharge / need));
+      const full = this.repairCharge >= need;
       const ry = HUD_REPAIR_Y;
-      const rh = 6;
-      g.fillStyle(0x121718, 0.9);
+      const rh = 12;
+      g.fillStyle(0x0b1211, 0.95);
       g.fillRect(x, ry, w, rh);
-      g.lineStyle(1, CFG.colors.metalLight, 0.5);
+      g.lineStyle(1.5, full ? 0x9bff4d : CFG.colors.accent, full ? 0.95 : 0.65);
       g.strokeRect(x, ry, w, rh);
-      const rw = (w - 2) * rRatio;
+      const rw = (w - 4) * rRatio;
       if (rw > 0.5) {
-        const full = this.repairCharge >= need;
-        g.fillStyle(full ? 0x7fe3c0 : 0x5fb58a, full ? 1 : 0.9);
-        g.fillRect(x + 1, ry + 1, rw, rh - 2);
+        if (full) {
+          // Готовый заряд мягко пульсирует
+          const pulse = 0.75 + 0.25 * Math.sin(now / 140);
+          g.fillStyle(0x9bff4d, pulse);
+        } else {
+          g.fillStyle(0x8fe8d0, 1);
+        }
+        g.fillRect(x + 2, ry + 2, rw, rh - 4);
+      }
+      // Деления на 5 сегментов — видно, сколько накоплено
+      g.lineStyle(1, 0x0b1211, 0.85);
+      for (let i = 1; i < 5; i++) {
+        const sx = x + (w * i) / 5;
+        g.lineBetween(sx, ry + 1, sx, ry + rh - 1);
       }
       if (this.repairText) {
-        this.repairText.setText(this.repairCharge >= need ? 'ГОТОВ' : this.repairCharge + ' / ' + need);
+        this.repairText.setText(full ? 'ГОТОВ' : this.repairCharge + ' / ' + need);
+        this.repairText.setColor(full ? '#9bff4d' : '#ffd27a');
       }
     }
 
@@ -1090,15 +1116,20 @@ class GameScene extends Phaser.Scene {
 
   // --- Появление врагов и бонусов ---
   updateSpawns(dt) {
-    this.nextEnemyAt -= dt * 1000;
-    if (this.nextEnemyAt <= 0) {
-      this.spawnEnemy();
-      // Чем дольше играем, тем чаще враги; темп и минимум зависят от сложности
-      const ramp = Math.max(1, this.diff.spawnRampSec);
-      const progress = Math.min(1, this.elapsed / ramp);
-      const min = Phaser.Math.Linear(this.diff.enemyMaxDelayMs, this.diff.enemyMinDelayMs, progress);
-      const max = min + 320;
-      this.nextEnemyAt = Phaser.Math.Between(Math.round(min), Math.round(max));
+    // Пока страж сектора жив, обычные враги не появляются — бой один на один.
+    // После его гибели таймер спавна продолжается с того же места.
+    const bossAlive = !!(this.bossRef && this.bossRef.active && (this.bossRef.getData('hp') || 0) > 0);
+    if (!bossAlive) {
+      this.nextEnemyAt -= dt * 1000;
+      if (this.nextEnemyAt <= 0) {
+        this.spawnEnemy();
+        // Чем дольше играем, тем чаще враги; темп и минимум зависят от сложности
+        const ramp = Math.max(1, this.diff.spawnRampSec);
+        const progress = Math.min(1, this.elapsed / ramp);
+        const min = Phaser.Math.Linear(this.diff.enemyMaxDelayMs, this.diff.enemyMinDelayMs, progress);
+        const max = min + 320;
+        this.nextEnemyAt = Phaser.Math.Between(Math.round(min), Math.round(max));
+      }
     }
 
     this.nextPickupAt -= dt * 1000;
@@ -1572,7 +1603,7 @@ class GameScene extends Phaser.Scene {
           const toPeak = ((Math.PI / 2 - ang) % twoPi + twoPi) % twoPi;
           if (toPeak > 0 && toPeak <= lead * 1.7 && !e.getData('lungeTel')) {
             e.setData('lungeTel', true);
-            this.startTelegraph(e, 0xffb000, lead);
+            this.startLungeTelegraph(e, lead);
           } else if (toPeak > lead * 1.7) {
             e.setData('lungeTel', false);
           }
@@ -1661,6 +1692,13 @@ class GameScene extends Phaser.Scene {
       if (telGlow && telGlow.active) telGlow.setPosition(e.x, e.y);
       const telRing = e.getData('telRing');
       if (telRing && telRing.active) telRing.setPosition(e.x, e.y);
+      const telStreaks = e.getData('telStreaks');
+      if (telStreaks && telStreaks.length) {
+        for (let si = 0; si < telStreaks.length; si++) {
+          const st = telStreaks[si];
+          if (st && st.active) st.setPosition(e.x + 20 + si * 12, e.y + (si - 1) * 9);
+        }
+      }
       // Линии прицела телеграфа: показывают, куда именно полетит кислота
       const telLine = e.getData('telLine');
       if (telLine && telLine.active) {
@@ -1695,6 +1733,15 @@ class GameScene extends Phaser.Scene {
       const flow = behavior === 'lunge'
         ? Math.max(0, Math.sin(this.enemyTime * 1.7 + phase))
         : 0;
+
+      // Шлейф при рывке: за ускоряющимся бегуном тянутся полосы-искры
+      if (behavior === 'lunge' && flow > 0.35 && this.lungeEmitter) {
+        const nextTrailAt = e.getData('lungeTrailAt') || 0;
+        if (now >= nextTrailAt) {
+          e.setData('lungeTrailAt', now + 45);
+          this.lungeEmitter.emitParticleAt(e.x + 18, e.y + Phaser.Math.Between(-8, 8), 1);
+        }
+      }
 
       // Хвост-хлыст: по сегментам бежит волна с отставанием
       const segs = e.getData('tailSegs');
@@ -2067,6 +2114,57 @@ class GameScene extends Phaser.Scene {
     if (isMini) Sfx.screech();
   }
 
+  // Телеграф рывка бегуна: без круга — вспышка и полосы-шлейф позади,
+  // показывающие, что тварь сейчас рванёт вперёд
+  startLungeTelegraph(enemy, durationSec) {
+    if (!enemy || !enemy.active) return;
+    this.clearTelegraph(enemy);
+    const durMs = Math.max(80, (durationSec || 0.35) * 1000);
+    const col = 0xffb000;
+
+    const glow = this.add
+      .image(enemy.x, enemy.y, 'glow')
+      .setDepth(19)
+      .setTint(col)
+      .setAlpha(0)
+      .setScale(0.35)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({
+      targets: glow,
+      alpha: 0.9,
+      scale: 1.0,
+      duration: durMs,
+      ease: 'Quad.easeIn'
+    });
+
+    const streaks = [];
+    for (let i = 0; i < 3; i++) {
+      const st = this.add
+        .image(enemy.x + 20 + i * 12, enemy.y + (i - 1) * 9, 'streak')
+        .setDepth(18.5)
+        .setTint(i === 1 ? 0xffe0a0 : col)
+        .setAlpha(0)
+        .setScale(0.55 + i * 0.12, 0.85)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({
+        targets: st,
+        alpha: 0.85 - i * 0.16,
+        scaleX: 1.15 + i * 0.15,
+        duration: durMs,
+        ease: 'Quad.easeIn'
+      });
+      streaks.push(st);
+    }
+    enemy.setData('telGlow', glow);
+    enemy.setData('telStreaks', streaks);
+    this.time.delayedCall(durMs, () => {
+      if (enemy && enemy.active && enemy.getData('telGlow') === glow) {
+        this.clearTelegraph(enemy);
+      }
+    });
+    Sfx.telegraph();
+  }
+
   // Рисует линии прицела телеграфа по актуальному плану выстрела
   drawTelegraphLines(enemy, g) {
     const plan = this.enemyShotAngles(enemy);
@@ -2104,6 +2202,16 @@ class GameScene extends Phaser.Scene {
     if (lines) {
       if (lines.active) lines.destroy();
       enemy.setData('telLine', null);
+    }
+    const streaks = enemy.getData('telStreaks');
+    if (streaks) {
+      streaks.forEach((st) => {
+        if (st) {
+          this.tweens.killTweensOf(st);
+          if (st.active) st.destroy();
+        }
+      });
+      enemy.setData('telStreaks', null);
     }
   }
 

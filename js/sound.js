@@ -691,30 +691,35 @@ const Sfx = {
     src.start(when);
   },
 
-  // Плевок кислотой: влажный «пффт», хлюп и капли
+  // Плевок кислотой: громкий влажный «пффт» с хлюпом и каплями
   enemyShoot() {
     if (!this.enabled || !this.ctx) return;
     const now = this.ctx.currentTime;
 
-    // Основной выдох-плевок: шум с падающим фильтром
-    this._noise(0.18, 0.17, { type: 'lowpass', freq: 1150, sweepTo: 240 });
+    // Основной выдох-плевок: шум с падающим фильтром (громко и читаемо)
+    this._noise(0.22, 0.42, { type: 'lowpass', freq: 1500, sweepTo: 260 });
     // Хлюпающий низ
-    this._tone(300, 0.12, 'sine', 0.1, 120, now);
-    this._tone(185, 0.2, 'triangle', 0.08, 78, now + 0.02);
+    this._tone(320, 0.14, 'sine', 0.24, 110, now);
+    this._tone(190, 0.22, 'triangle', 0.2, 70, now + 0.02);
+    // Шипящий верх — «злое» начало плевка
+    this._noiseAt(0.07, 0.16, now, { type: 'bandpass', freq: 1900, q: 2 });
     // Разлетающиеся капли
-    this._noiseAt(0.05, 0.055, now + 0.055, { type: 'highpass', freq: 2100 });
-    this._noiseAt(0.035, 0.04, now + 0.11, { type: 'highpass', freq: 2700 });
+    this._noiseAt(0.05, 0.12, now + 0.055, { type: 'highpass', freq: 2100 });
+    this._noiseAt(0.035, 0.09, now + 0.11, { type: 'highpass', freq: 2700 });
   },
 
-  // Предупреждение об атаке врага: короткий нарастающий сигнал (телеграф)
+  // Предупреждение об атаке врага (телеграф): громкий нарастающий сигнал
+  // в два тона + низкий толчок — слышно поверх стрельбы
   telegraph() {
     if (!this.enabled || !this.ctx) return;
     const t = Date.now();
     if (t - (this._lastTelegraph || 0) < 160) return;
     this._lastTelegraph = t;
     const now = this.ctx.currentTime;
-    this._tone(520, 0.09, 'triangle', 0.06, 880, now);
-    this._tone(1040, 0.06, 'sine', 0.028, 1240, now + 0.09);
+    this._tone(560, 0.12, 'triangle', 0.22, 1080, now);
+    this._tone(1120, 0.08, 'sine', 0.14, 1500, now + 0.11);
+    this._tone(150, 0.1, 'sine', 0.16, 210, now);
+    this._noiseAt(0.06, 0.1, now, { type: 'bandpass', freq: 2400, q: 3 });
   },
 
   // Попадание по хитину: глухой удар

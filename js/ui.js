@@ -872,6 +872,19 @@ const Art = {
     g.generateTexture('life', 24, 16);
     g.destroy();
 
+    // Полоса-шлейф: мягкая горизонтальная искра для рывка/ускорения
+    const streak = this._canvasTexture(scene, 'streak', 64, 10);
+    const sg = streak.ctx.createLinearGradient(0, 0, 64, 0);
+    sg.addColorStop(0, 'rgba(255,255,255,0)');
+    sg.addColorStop(0.35, 'rgba(255,255,255,0.55)');
+    sg.addColorStop(0.75, 'rgba(255,255,255,0.95)');
+    sg.addColorStop(1, 'rgba(255,255,255,0)');
+    streak.ctx.fillStyle = sg;
+    streak.ctx.fillRect(0, 3, 64, 4);
+    streak.ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    streak.ctx.fillRect(16, 4, 34, 2);
+    streak.tex.refresh();
+
     // Капля кислоты: для брызг при уничтожении ксеноморфа
     const acid = this._canvasTexture(scene, 'acid', 12, 12);
     const grad = acid.ctx.createRadialGradient(6, 6, 1, 6, 6, 6);

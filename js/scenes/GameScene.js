@@ -14,6 +14,13 @@ class GameScene extends Phaser.Scene {
     this.distance = 0; // в метрах (условных)
     this.kills = 0;
     this.hp = CFG.player.maxHp; // прочность корпуса (0 — корабль уничтожен)
+    // Анимация полоски корпуса: розовый хвост урона и рост лечения (мс времени старта, 0 — не идёт)
+    this.hpGhostStart = 0;
+    this.hpGhostFrom = 0;
+    this.hpGhostTo = 0;
+    this.hpHealStart = 0;
+    this.hpHealFrom = 0;
+    this.hpHealTo = 0;
     this.shield = 0; // миллисекунды действия щита
     this.rapid = 0; // миллисекунды действия скорострельности
     this.slowMo = 0; // миллисекунды действия замедления времени
@@ -406,9 +413,14 @@ class GameScene extends Phaser.Scene {
     if (this.slowFx) {
       this.slowFx.setAlpha(slowActive ? 0.34 + 0.08 * Math.sin(this.time.now / 180) : 0);
     }
-    // Полоска корпуса: цвет зависит от остатка (зелёный -> янтарный -> красный)
+    // Полоска корпуса: цвет зависит от остатка (зелёный -> янтарный -> красный),
+    // с плавной анимацией: урон оставляет розовый хвост, который тает за 0.5 с,
+    // лечение дорисовывает ярко-зелёный сегмент.
     if (this.hpGfx) {
-      const ratio = Math.max(0, Math.min(1, this.hp / CFG.player.maxHp));
+      const maxHp = CFG.player.maxHp;
+      const now = this.time.now;
+      const dur = CFG.player.hpAnimMs || 500;
+      const ratio = Math.max(0, Math.min(1, this.hp / maxHp));
       const x = 22;
       const y = HUD_HP_Y;
       const w = 176;
@@ -419,14 +431,51 @@ class GameScene extends Phaser.Scene {
       g.fillRect(x, y, w, h);
       g.lineStyle(1.5, CFG.colors.metalLight, 0.6);
       g.strokeRect(x, y, w, h);
-      const fillW = (w - 4) * ratio;
-      if (fillW > 0.5) {
+
+      const innerX = x + 2;
+      const innerY = y + 2;
+      const innerW = w - 4;
+      const innerH = h - 4;
+
+      // Розовый хвост урона: от прежнего уровня плавно уходит к текущему
+      if (this.hpGhostStart) {
+        const k = Math.min(1, (now - this.hpGhostStart) / dur);
+        const ghostHp = this.hpGhostFrom + (this.hpGhostTo - this.hpGhostFrom) * k;
+        const ghostRatio = Math.max(0, Math.min(1, ghostHp / maxHp));
+        if (ghostRatio > ratio + 0.001) {
+          g.fillStyle(0xff5a86, 0.95);
+          g.fillRect(innerX + innerW * ratio, innerY, innerW * (ghostRatio - ratio), innerH);
+        }
+        if (k >= 1) this.hpGhostStart = 0;
+      }
+
+      // Зелёная часть: при лечении плавно растёт, прибавка подсвечена ярче
+      let shownRatio = ratio;
+      let healRatio = 0;
+      let healFade = 0; // 0..1 — насколько ещё видна подсветка прибавки
+      if (this.hpHealStart) {
+        const k = Math.min(1, (now - this.hpHealStart) / dur);
+        const ease = 1 - (1 - k) * (1 - k); // плавное торможение к концу
+        const shownHp = this.hpHealFrom + (this.hpHealTo - this.hpHealFrom) * ease;
+        shownRatio = Math.max(0, Math.min(1, shownHp / maxHp));
+        const fromRatio = Math.max(0, Math.min(1, this.hpHealFrom / maxHp));
+        healRatio = Math.max(0, shownRatio - fromRatio);
+        healFade = 1 - k;
+        if (k >= 1) this.hpHealStart = 0;
+      }
+      if (shownRatio > 0) {
         const col = ratio > 0.5 ? 0x9bff4d : ratio > 0.25 ? 0xffb000 : 0xff3b30;
         g.fillStyle(col, 1);
-        g.fillRect(x + 2, y + 2, fillW, h - 4);
+        g.fillRect(innerX, innerY, innerW * shownRatio, innerH);
+        if (healRatio > 0.0005 && healFade > 0.02) {
+          // Ярко-зелёный (светлее обычного) подсвет прибавки, гаснет к концу анимации
+          g.fillStyle(0xd4ff8a, 0.95 * healFade);
+          g.fillRect(innerX + innerW * (shownRatio - healRatio), innerY, innerW * healRatio, innerH);
+        }
       }
+
       if (this.hpText) {
-        this.hpText.setText(Math.ceil(this.hp) + ' / ' + CFG.player.maxHp);
+        this.hpText.setText(Math.ceil(this.hp) + ' / ' + maxHp);
       }
     }
   }
@@ -2015,6 +2064,13 @@ class GameScene extends Phaser.Scene {
       const before = this.hp;
       this.hp = Math.min(CFG.player.maxHp, this.hp + CFG.player.repairAmount);
       const healed = this.hp - before;
+      if (healed > 0) {
+        // Плавное добавление: сегмент растёт и подсвечен ярко-зелёным
+        this.hpHealFrom = before;
+        this.hpHealTo = this.hp;
+        this.hpHealStart = this.time.now;
+        this.hpGhostStart = 0; // ремонт перекрывает хвост урона
+      }
       this.updateHud();
       this.showFloatingText(item.x, item.y, healed > 0 ? 'РЕМОНТ +' + healed : 'КОРПУС ЦЕЛ', '#9bff4d');
     } else if (type === 'shield') {
@@ -2098,8 +2154,14 @@ class GameScene extends Phaser.Scene {
       return;
     }
 
+    const prevHp = this.hp;
     const dmg = Math.max(1, Math.round(Number(amount) || CFG.player.hitDamage.drone));
     this.hp = Math.max(0, this.hp - dmg);
+    // Розовый хвост урона: показываем снятую часть и плавно уменьшаем за 0.5 с
+    this.hpGhostFrom = prevHp;
+    this.hpGhostTo = this.hp;
+    this.hpGhostStart = this.time.now;
+    this.hpHealStart = 0; // урон прерывает анимацию лечения
     Sfx.hurt();
     this.showFloatingText(this.player.x, this.player.y - 34, '-' + dmg, '#ff6b5a');
     this.updateHud();

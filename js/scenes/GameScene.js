@@ -2166,11 +2166,17 @@ class GameScene extends Phaser.Scene {
     const prevHp = this.hp;
     const dmg = Math.max(1, Math.round(Number(amount) || CFG.player.hitDamage.drone));
     this.hp = Math.max(0, this.hp - dmg);
-    // Розовый хвост урона: показываем снятую часть и плавно уменьшаем за 0.5 с
-    this.hpGhostFrom = prevHp;
-    this.hpGhostTo = this.hp;
-    this.hpGhostStart = this.time.now;
-    this.hpHealStart = 0; // урон прерывает анимацию лечения
+    if (this.hp <= 0) {
+      // Корабль уничтожен — полоска сразу в ноль, без розового хвоста
+      this.hpGhostStart = 0;
+      this.hpHealStart = 0;
+    } else {
+      // Розовый хвост урона: показываем снятую часть и плавно уменьшаем за 0.5 с
+      this.hpGhostFrom = prevHp;
+      this.hpGhostTo = this.hp;
+      this.hpGhostStart = this.time.now;
+      this.hpHealStart = 0; // урон прерывает анимацию лечения
+    }
     Sfx.hurt();
     this.showFloatingText(this.player.x, this.player.y - 34, '-' + dmg, '#ff6b5a');
     this.updateHud();
@@ -2223,6 +2229,8 @@ class GameScene extends Phaser.Scene {
     this.player.setVisible(false);
     this.flame.setVisible(false);
     this.shieldRing.setVisible(false);
+    // Полоска корпуса — пустая (update() уже не вызывается, рисуем здесь)
+    this.updateHud();
 
     // Останавливаем врагов и пули
     this.physics.pause();

@@ -1,7 +1,8 @@
 // Основная игровая сцена: раннер с авто-прокруткой мира вправо.
 
-// Экранная координата Y полоски корпуса в HUD (низ слева)
-const HUD_HP_Y = GAME_HEIGHT - 32;
+// Экранные координаты полосок в HUD (низ слева): корпус и заряд ремонта
+const HUD_HP_Y = GAME_HEIGHT - 52;
+const HUD_REPAIR_Y = GAME_HEIGHT - 23;
 
 class GameScene extends Phaser.Scene {
   constructor() {
@@ -14,6 +15,9 @@ class GameScene extends Phaser.Scene {
     this.distance = 0; // в метрах (условных)
     this.kills = 0;
     this.hp = CFG.player.maxHp; // прочность корпуса (0 — корабль уничтожен)
+    this.repairCharge = 0; // заряд ремонта: копится убийствами, полный лечит корпус
+    this.comboKills = 0; // серия убийств без урона (множитель очков)
+    this.bossSpawned = false; // страж текущего сектора уже появился?
     // Анимация полоски корпуса: розовый хвост урона и рост лечения (мс времени старта, 0 — не идёт)
     this.hpGhostStart = 0;
     this.hpGhostFrom = 0;
@@ -358,19 +362,38 @@ class GameScene extends Phaser.Scene {
       .setDepth(80)
       .setScrollFactor(0);
 
-    // Корпус в плашке слева снизу: полоска здоровья вместо иконок жизней
-    makePanel(this, 12, GAME_HEIGHT - 58, 200, 48, { cut: 8 })
+    // Корпус и заряд ремонта в плашке слева снизу
+    makePanel(this, 12, GAME_HEIGHT - 70, 200, 60, { cut: 8 })
       .setDepth(79)
       .setScrollFactor(0);
-    makeText(this, 22, HUD_HP_Y - 18, 'КОРПУС', 10, '#8a9a84', 'left')
+    makeText(this, 22, GAME_HEIGHT - 66, 'КОРПУС', 10, '#8a9a84', 'left')
       .setOrigin(0, 0)
       .setDepth(80)
       .setScrollFactor(0);
-    this.hpText = makeText(this, 198, HUD_HP_Y - 18, CFG.player.maxHp + ' / ' + CFG.player.maxHp, 10, '#c4d3b8', 'right')
+    this.hpText = makeText(this, 198, GAME_HEIGHT - 66, CFG.player.maxHp + ' / ' + CFG.player.maxHp, 10, '#c4d3b8', 'right')
+      .setOrigin(1, 0)
+      .setDepth(81)
+      .setScrollFactor(0);
+    makeText(this, 22, HUD_REPAIR_Y - 12, 'РЕМОНТ', 9, '#7d8a76', 'left')
+      .setOrigin(0, 0)
+      .setDepth(80)
+      .setScrollFactor(0);
+    this.repairText = makeText(this, 198, HUD_REPAIR_Y - 12, '0 / ' + CFG.repair.killsToCharge, 9, '#c4d3b8', 'right')
       .setOrigin(1, 0)
       .setDepth(81)
       .setScrollFactor(0);
     this.hpGfx = this.add.graphics().setDepth(80).setScrollFactor(0);
+
+    // Множитель серии убийств без урона (под плашкой очков)
+    this.comboText = this.add
+      .text(18, 72, '', {
+        fontFamily: CFG.ui.font,
+        fontSize: '14px',
+        color: '#ffd27a'
+      })
+      .setDepth(80)
+      .setScrollFactor(0)
+      .setShadow(0, 0, '#ff8a00', 8, true, true);
 
     // Большая надпись смены сектора (по центру экрана)
     this.sectorBanner = this.add
@@ -433,7 +456,7 @@ class GameScene extends Phaser.Scene {
       const x = 22;
       const y = HUD_HP_Y;
       const w = 176;
-      const h = 18;
+      const h = 16;
       const g = this.hpGfx;
       g.clear();
       g.fillStyle(0x121718, 0.9);
@@ -486,6 +509,36 @@ class GameScene extends Phaser.Scene {
       if (this.hpText) {
         this.hpText.setText(Math.ceil(this.hp) + ' / ' + maxHp);
       }
+
+      // Полоска заряда ремонта (копится убийствами; полный заряд лечит)
+      const need = CFG.repair.killsToCharge;
+      const rRatio = Math.max(0, Math.min(1, this.repairCharge / need));
+      const ry = HUD_REPAIR_Y;
+      const rh = 6;
+      g.fillStyle(0x121718, 0.9);
+      g.fillRect(x, ry, w, rh);
+      g.lineStyle(1, CFG.colors.metalLight, 0.5);
+      g.strokeRect(x, ry, w, rh);
+      const rw = (w - 2) * rRatio;
+      if (rw > 0.5) {
+        const full = this.repairCharge >= need;
+        g.fillStyle(full ? 0x7fe3c0 : 0x5fb58a, full ? 1 : 0.9);
+        g.fillRect(x + 1, ry + 1, rw, rh - 2);
+      }
+      if (this.repairText) {
+        this.repairText.setText(this.repairCharge >= need ? 'ГОТОВ' : this.repairCharge + ' / ' + need);
+      }
+    }
+
+    // Серия убийств без урона: множитель очков
+    if (this.comboText) {
+      if (this.comboKills > 0) {
+        const mul = this.comboMul(this.comboKills);
+        const suffix = mul > 1 ? ' x' + mul.toFixed(1) : '';
+        this.comboText.setText('СЕРИЯ ' + this.comboKills + suffix);
+      } else {
+        this.comboText.setText('');
+      }
     }
   }
 
@@ -528,6 +581,8 @@ class GameScene extends Phaser.Scene {
     if (this.background) this.background.setSectorPalette(index);
     // Короткая передышка: новые враги не появляются respiteMs
     this.nextEnemyAt = Math.max(this.nextEnemyAt, CFG.sectors.respiteMs);
+    // В новом секторе снова появится свой страж
+    this.bossSpawned = false;
     // Надпись показываем, когда уже перешли в новый сектор (после перехода цвета)
     if (this.sectorBannerDelay) {
       this.sectorBannerDelay.remove(false);
@@ -1000,17 +1055,34 @@ class GameScene extends Phaser.Scene {
         Math.round(this.diff.pickupMaxMs)
       );
     }
+
+    // Страж сектора (мини-босс): появляется раз в сектор, кроме первого
+    if (!this.bossSpawned && this.sector >= CFG.miniBoss.firstSector) {
+      const sectorStart = (this.sector - 1) * CFG.sectors.durationSec;
+      if (this.elapsed - sectorStart >= CFG.miniBoss.delayInSectorSec) {
+        this.bossSpawned = true;
+        this.spawnMiniBoss();
+      }
+    }
   }
 
-  spawnEnemy() {
+  // Появление стража сектора: большой полип с веером кислоты
+  spawnMiniBoss() {
+    this.spawnEnemy({ miniBoss: true });
+    this.showFloatingText(GAME_WIDTH - 130, GAME_HEIGHT * 0.34, 'СТРАЖ СЕКТОРА', '#ff7a3c');
+    Sfx.telegraph();
+  }
+
+  spawnEnemy(preset) {
+    const mini = !!(preset && preset.miniBoss);
     // Полипы появляются после polypStartSec, их доля растёт до polypMaxChance
     const polypStart = this.diff.polypStartSec;
     const polypChance = this.elapsed < polypStart
       ? 0
       : Math.min(this.diff.polypMaxChance, (this.elapsed - polypStart) / 120);
-    const isPolyp = Math.random() < polypChance;
+    const isPolyp = mini ? true : Math.random() < polypChance;
     // Щитоносец — бегун с энергощитом; появляется после startSec
-    const isShield = !isPolyp && this.elapsed >= CFG.shielded.startSec &&
+    const isShield = mini ? false : !isPolyp && this.elapsed >= CFG.shielded.startSec &&
       Math.random() < CFG.shielded.chance;
 
     // Вариант окраса: тёмный, чуть светлее с полосами или холодный с крапиной
@@ -1028,14 +1100,18 @@ class GameScene extends Phaser.Scene {
     // Крупнее на экране — страшнее. Плюс у каждой твари свой размер.
     // Масштаб спрайта учитывает разрешение текстуры.
     const vis = CFG.art.alienScale / this.texScale;
-    const sizeFactor = isPolyp
-      ? Phaser.Math.FloatBetween(0.95, 1.35)
-      : Phaser.Math.FloatBetween(0.68, 1.38);
+    const sizeFactor = mini
+      ? CFG.miniBoss.sizeFactor
+      : isPolyp
+        ? Phaser.Math.FloatBetween(0.95, 1.35)
+        : Phaser.Math.FloatBetween(0.68, 1.38);
     // Нормированный размер: 0 — самый мелкий, 1 — самый крупный.
     // Мелкие юркие, крупные медленные.
-    const sizeNorm = isPolyp
-      ? (sizeFactor - 0.95) / 0.4
-      : (sizeFactor - 0.68) / 0.7;
+    const sizeNorm = mini
+      ? 1
+      : isPolyp
+        ? (sizeFactor - 0.95) / 0.4
+        : (sizeFactor - 0.68) / 0.7;
     const sc = vis * sizeFactor;
     const behavior = isPolyp
       ? 'sessile'
@@ -1043,29 +1119,36 @@ class GameScene extends Phaser.Scene {
 
     enemy.setDepth(18).setScale(sc);
     enemy.body.setAllowGravity(false);
-    enemy.setData('hp', isPolyp ? 4 : 1);
+    const enemyHp = mini ? CFG.miniBoss.hp : isPolyp ? 4 : 1;
+    enemy.setData('hp', enemyHp);
+    enemy.setData('maxHp', enemyHp);
+    enemy.setData('miniBoss', mini);
     enemy.setData('type', isPolyp ? 'polyp' : 'drone');
-    // Урон при таране: полип бьёт сильнее всех, щитоносец — сильнее обычного бегуна
+    // Урон при таране: страж бьёт больнее всех, полип сильнее щитоносца
     enemy.setData(
       'ramDamage',
-      isPolyp
-        ? CFG.player.hitDamage.polyp
-        : isShield
-          ? CFG.player.hitDamage.shielded
-          : CFG.player.hitDamage.drone
+      mini
+        ? CFG.miniBoss.ramDamage
+        : isPolyp
+          ? CFG.player.hitDamage.polyp
+          : isShield
+            ? CFG.player.hitDamage.shielded
+            : CFG.player.hitDamage.drone
     );
     enemy.setData('shieldHp', isShield ? CFG.shielded.shieldHp : 0);
-    enemy.setData('points', isShield ? CFG.score.shielded : 0);
+    enemy.setData('points', mini ? CFG.miniBoss.points : isShield ? CFG.score.shielded : 0);
     enemy.setData('style', pStyle ? pStyle.key : null);
     enemy.setData('skin', variant);
     enemy.setData('sizeFactor', sizeFactor);
     enemy.setData('behavior', behavior);
     enemy.setData('baseY', y);
     enemy.setData('phase', Math.random() * Math.PI * 2);
-    enemy.setData('nextShot', this.gameTime + Phaser.Math.Between(
-      Math.round(this.diff.polypShotMinMs),
-      Math.round(this.diff.polypShotMaxMs)
-    ) / 1000);
+    enemy.setData('nextShot', mini
+      ? this.gameTime + 1.6
+      : this.gameTime + Phaser.Math.Between(
+          Math.round(this.diff.polypShotMinMs),
+          Math.round(this.diff.polypShotMaxMs)
+        ) / 1000);
 
     // k — сколько пикселей мира приходится на логический пиксель текстуры
     const k = CFG.art.alienScale * sizeFactor;
@@ -1146,6 +1229,11 @@ class GameScene extends Phaser.Scene {
       repeat: -1,
       ease: 'Sine.easeInOut'
     });
+
+    // Полоска здоровья стража сектора (обновляется в updateEntities)
+    if (mini) {
+      enemy.setData('bossBar', this.add.graphics().setDepth(30));
+    }
 
     // Энергощит щитоносца: голубое кольцо вокруг бегуна.
     // Позиция, вращение и пульсация обновляются в updateEntities.
@@ -1297,7 +1385,13 @@ class GameScene extends Phaser.Scene {
     }
     const type = Phaser.Math.RND.pick(weights);
     const y = Phaser.Math.Between(80, GAME_HEIGHT - 80);
-    const item = this.pickups.create(GAME_WIDTH + 40, y, 'pickup-' + type);
+    this.spawnPickupItem(type, GAME_WIDTH + 40, y);
+  }
+
+  // Создаёт конкретный бонус в заданной точке (используется и для дропа со стража)
+  spawnPickupItem(type, x, y) {
+    const item = this.pickups.create(x, y, 'pickup-' + type);
+    if (!item) return null;
 
     item.setDepth(17);
     item.body.setAllowGravity(false);
@@ -1315,6 +1409,7 @@ class GameScene extends Phaser.Scene {
       ease: 'Sine.easeInOut'
     });
     this.tweens.add({ targets: item, rotation: Math.PI * 2, duration: 3200, repeat: -1 });
+    return item;
   }
 
   // --- Обновление всех сущностей ---
@@ -1389,6 +1484,20 @@ class GameScene extends Phaser.Scene {
         }
         // Мелкая дрожь крыльев/лап — поверх основной траектории
         e.y += Math.sin(this.enemyTime * 9 + phase * 2) * 1.6;
+
+        // Телеграф рывка: за 0.35 с до пика скорости вспыхивает предупреждение
+        if (behavior === 'lunge') {
+          const lead = CFG.enemyTelegraph.lungeLeadSec;
+          const ang = this.enemyTime * 1.7 + phase;
+          const twoPi = Math.PI * 2;
+          const toPeak = ((Math.PI / 2 - ang) % twoPi + twoPi) % twoPi;
+          if (toPeak > 0 && toPeak <= lead * 1.7 && !e.getData('lungeTel')) {
+            e.setData('lungeTel', true);
+            this.startTelegraph(e, 0xffb000, lead);
+          } else if (toPeak > lead * 1.7) {
+            e.setData('lungeTel', false);
+          }
+        }
       } else if (type === 'polyp') {
         // Сидячая тварь: медленно покачивается на месте, не маневрирует
         e.y = e.getData('baseY') + Math.sin(this.enemyTime * 1.1 + phase) *
@@ -1437,6 +1546,25 @@ class GameScene extends Phaser.Scene {
       // Свечение и хвост следуют за врагом
       const glow = e.getData('glow');
       if (glow && glow.active) glow.setPosition(e.x, e.y);
+
+      // Вспышка-телеграф атаки тоже следует за врагом
+      const telGlow = e.getData('telGlow');
+      if (telGlow && telGlow.active) telGlow.setPosition(e.x, e.y);
+
+      // Полоска здоровья стража сектора над его телом
+      const bossBar = e.getData('bossBar');
+      if (bossBar && bossBar.active) {
+        const maxHp = e.getData('maxHp') || 1;
+        const ratio = Math.max(0, Math.min(1, (e.getData('hp') || 0) / maxHp));
+        bossBar.setPosition(e.x - 36, e.y - 62);
+        bossBar.clear();
+        bossBar.fillStyle(0x121718, 0.9);
+        bossBar.fillRect(0, 0, 72, 8);
+        bossBar.lineStyle(1, CFG.colors.metalLight, 0.7);
+        bossBar.strokeRect(0, 0, 72, 8);
+        bossBar.fillStyle(0xff3b30, 1);
+        bossBar.fillRect(2, 2, 68 * ratio, 4);
+      }
 
       // Энергощит щитоносца: кольцо следует за врагом, вращается и пульсирует
       const shieldSprite = e.getData('shieldSprite');
@@ -1607,13 +1735,23 @@ class GameScene extends Phaser.Scene {
         return;
       }
 
-      // Сидячая тварь стреляет, если она на экране
+      // Сидячая тварь стреляет, если она на экране; перед плевком — телеграф
       if (e.getData('canShoot') && e.x < GAME_WIDTH - 40) {
-        if (this.gameTime >= e.getData('nextShot')) {
+        const nextShot = e.getData('nextShot');
+        const lead = CFG.enemyTelegraph.spitLeadSec;
+        if (this.gameTime >= nextShot - lead && !e.getData('shotTel')) {
+          e.setData('shotTel', true);
+          this.startTelegraph(e, 0x9bff4d, lead);
+        }
+        if (this.gameTime >= nextShot) {
           this.enemyShoot(e);
+          e.setData('shotTel', false);
+          const isMini = !!e.getData('miniBoss');
+          const minMs = isMini ? CFG.miniBoss.shotMinMs : this.diff.polypShotMinMs;
+          const maxMs = isMini ? CFG.miniBoss.shotMaxMs : this.diff.polypShotMaxMs;
           e.setData('nextShot', this.gameTime + Phaser.Math.Between(
-            Math.round(this.diff.polypShotMinMs),
-            Math.round(this.diff.polypShotMaxMs)
+            Math.round(minMs),
+            Math.round(maxMs)
           ) / 1000);
         }
       }
@@ -1657,34 +1795,55 @@ class GameScene extends Phaser.Scene {
     // (по ходу мира) пуля может зависать на месте.
     // Множитель кислоты зависит от скрытой сложности.
     const speed = (350 + this.worldSpeed * 0.5) * this.diff.acidSpeedMul;
+    const baseAng = Math.atan2(dy, dx);
 
     // Вылет из пасти: точка смещена в сторону игрока.
     // У сидячих тварей рот в центре тела, поэтому смещение небольшое.
     const muzzle = enemy.getData('muzzle') || 20;
-    const spawnX = enemy.x + (dx / len) * muzzle;
-    const spawnY = enemy.y + (dy / len) * muzzle;
+    const isMini = !!enemy.getData('miniBoss');
+    // Страж сектора плюёт веером из трёх капель
+    const fan = isMini ? CFG.miniBoss.acidFan : [0];
 
-    const bullet = this.enemyBullets.get(spawnX, spawnY, 'ebullet');
-    if (!bullet) return;
-    bullet.setActive(true).setVisible(true).setDepth(15);
-    bullet.body.reset(spawnX, spawnY);
-    bullet.setSize(18, 10);
-    // Наследуем скорость врага, чтобы пуля не зависала в воздухе
-    // при стрельбе по ходу движения
-    const vx = (dx / len) * speed + enemy.body.velocity.x;
-    const vy = (dy / len) * speed + enemy.body.velocity.y;
-    bullet.setVelocity(vx, vy);
-    // Базовая скорость нужна для замедления времени
-    bullet.setData('baseVx', vx);
-    bullet.setData('baseVy', vy);
-    // Поворот ракетки в направлении полёта
-    bullet.setRotation(Math.atan2(bullet.body.velocity.y, bullet.body.velocity.x));
+    // Телеграф отработал — убираем предупреждающую вспышку
+    const tg = enemy.getData('telGlow');
+    if (tg) {
+      if (tg.active) {
+        this.tweens.killTweensOf(tg);
+        tg.destroy();
+      }
+      enemy.setData('telGlow', null);
+    }
+
+    fan.forEach((off) => {
+      const ang = baseAng + off;
+      const ux = Math.cos(ang);
+      const uy = Math.sin(ang);
+      const spawnX = enemy.x + ux * muzzle;
+      const spawnY = enemy.y + uy * muzzle;
+      const bullet = this.enemyBullets.get(spawnX, spawnY, 'ebullet');
+      if (!bullet) return;
+      bullet.setActive(true).setVisible(true).setDepth(15);
+      bullet.body.reset(spawnX, spawnY);
+      bullet.setSize(18, 10);
+      // Наследуем скорость врага, чтобы пуля не зависала в воздухе
+      // при стрельбе по ходу движения
+      const vx = ux * speed + enemy.body.velocity.x;
+      const vy = uy * speed + enemy.body.velocity.y;
+      bullet.setVelocity(vx, vy);
+      // Базовая скорость нужна для замедления времени
+      bullet.setData('baseVx', vx);
+      bullet.setData('baseVy', vy);
+      // Поворот ракетки в направлении полёта
+      bullet.setRotation(Math.atan2(bullet.body.velocity.y, bullet.body.velocity.x));
+    });
 
     Sfx.enemyShoot();
 
     // Короткая вспышка на дуле, чтобы выстрел был читаемым
+    const flashX = enemy.x + Math.cos(baseAng) * muzzle;
+    const flashY = enemy.y + Math.sin(baseAng) * muzzle;
     const flash = this.add
-      .image(spawnX, spawnY, 'glow')
+      .image(flashX, flashY, 'glow')
       .setDepth(16)
       .setScale(0.25)
       .setTint(CFG.colors.enemy)
@@ -1697,6 +1856,38 @@ class GameScene extends Phaser.Scene {
       duration: 150,
       onComplete: () => flash.destroy()
     });
+  }
+
+  // Телеграф атаки: короткая вспышка-предупреждение на враге + звук
+  startTelegraph(enemy, color, durationSec) {
+    if (!enemy || !enemy.active) return;
+    const old = enemy.getData('telGlow');
+    if (old && old.active) {
+      this.tweens.killTweensOf(old);
+      old.destroy();
+    }
+    const glow = this.add
+      .image(enemy.x, enemy.y, 'glow')
+      .setDepth(19)
+      .setTint(color || 0xffb000)
+      .setAlpha(0)
+      .setScale(0.3)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({
+      targets: glow,
+      alpha: 0.85,
+      scale: 0.7,
+      duration: Math.max(80, (durationSec || 0.4) * 1000),
+      ease: 'Quad.easeIn',
+      onComplete: () => {
+        if (glow.active) glow.destroy();
+        if (enemy && enemy.active && enemy.getData('telGlow') === glow) {
+          enemy.setData('telGlow', null);
+        }
+      }
+    });
+    enemy.setData('telGlow', glow);
+    Sfx.telegraph();
   }
 
   // Убирает «навесные» элементы врага: щупальца, челюсть, хвост, лапы, свечение
@@ -1712,6 +1903,17 @@ class GameScene extends Phaser.Scene {
     if (glow) {
       if (glow.active) glow.destroy();
       enemy.setData('glow', null);
+    }
+    const telGlow = enemy.getData('telGlow');
+    if (telGlow) {
+      this.tweens.killTweensOf(telGlow);
+      if (telGlow.active) telGlow.destroy();
+      enemy.setData('telGlow', null);
+    }
+    const bossBar = enemy.getData('bossBar');
+    if (bossBar) {
+      if (bossBar.active) bossBar.destroy();
+      enemy.setData('bossBar', null);
     }
     const segs = enemy.getData('tailSegs');
     if (segs) {
@@ -1939,12 +2141,62 @@ class GameScene extends Phaser.Scene {
     this.cameras.main.shake(70, 0.004);
   }
 
-  killEnemy(enemy) {
+  // Множитель очков за серию убийств без потери корпуса
+  comboMul(streak) {
+    const c = CFG.combo;
+    if (!streak || streak <= 0) return 1;
+    const steps = Math.floor((streak - 1) / c.killsPerStep);
+    return 1 + Math.min(c.maxMul - 1, steps * c.step);
+  }
+
+  // Заряд ремонта: копится убийствами («шёлковый ремонт» — агрессия лечит)
+  addRepairCharge(amount) {
+    const need = CFG.repair.killsToCharge;
+    if (this.repairCharge >= need) return; // заряд уже готов и ждёт урона
+    this.repairCharge = Math.min(need, this.repairCharge + (amount || 1));
+    this.tryAutoRepair();
+  }
+
+  // Тратит полный заряд ремонта, если корпус повреждён
+  tryAutoRepair() {
+    const need = CFG.repair.killsToCharge;
+    if (this.repairCharge < need || this.hp <= 0 || this.hp >= CFG.player.maxHp) return;
+    const before = this.hp;
+    this.hp = Math.min(CFG.player.maxHp, this.hp + CFG.repair.amount);
+    const healed = this.hp - before;
+    this.repairCharge = 0;
+    if (healed > 0) {
+      this.hpHealFrom = before;
+      this.hpHealTo = this.hp;
+      this.hpHealStart = this.time.now;
+      this.hpGhostStart = 0; // ремонт перекрывает хвост урона
+      this.showFloatingText(this.player.x, this.player.y - 30, 'РЕМОНТ +' + healed, '#9bff4d');
+    }
+    this.updateHud();
+  }
+
+  killEnemy(enemy, byPlayer) {
     const type = enemy.getData('type');
+    const isMini = !!enemy.getData('miniBoss');
     const customPoints = enemy.getData('points') || 0;
-    const points = customPoints > 0 ? customPoints : (type === 'polyp' ? CFG.score.polyp : CFG.score.drone);
+    const basePoints = customPoints > 0 ? customPoints : (type === 'polyp' ? CFG.score.polyp : CFG.score.drone);
+    // Серия убийств без урона повышает множитель; таран серию не копит
+    const clean = byPlayer !== false;
+    if (clean) this.comboKills += 1;
+    const mul = this.comboMul(this.comboKills);
+    const points = Math.round(basePoints * mul);
     this.score += points;
     this.kills += 1;
+    if (mul > 1 && clean) {
+      this.showFloatingText(enemy.x, enemy.y - 16, '+' + points, '#ffd27a');
+    }
+    if (clean) {
+      this.addRepairCharge(type === 'polyp' ? CFG.repair.polypCharge : 1);
+    }
+    // Со стража сектора всегда падает ремонтный бокс
+    if (isMini) {
+      this.spawnPickupItem('repair', enemy.x, enemy.y);
+    }
 
     this.spawnExplosion(enemy.x, enemy.y, type === 'polyp' ? 0x8aff3a : 0x9bff4d, type === 'polyp' ? 18 : 10);
     this.spawnAcidSplash(enemy.x, enemy.y, type === 'polyp' ? 22 : 12);
@@ -2051,7 +2303,7 @@ class GameScene extends Phaser.Scene {
     if (this.isOver || !enemy.active || this.isInvulnerable()) return;
     // Таран: враг погибает, игрок теряет часть корпуса (урон зависит от врага)
     const ramDamage = enemy.getData('ramDamage') || CFG.player.hitDamage.drone;
-    this.killEnemy(enemy);
+    this.killEnemy(enemy, false);
     this.damagePlayer(ramDamage);
   }
 
@@ -2177,6 +2429,8 @@ class GameScene extends Phaser.Scene {
       this.hpGhostStart = this.time.now;
       this.hpHealStart = 0; // урон прерывает анимацию лечения
     }
+    // Получен урон — серия убийств без урона сбрасывается
+    this.comboKills = 0;
     Sfx.hurt();
     this.showFloatingText(this.player.x, this.player.y - 34, '-' + dmg, '#ff6b5a');
     this.updateHud();
@@ -2194,6 +2448,9 @@ class GameScene extends Phaser.Scene {
 
     // Потеряли часть корпуса — мягко смягчаем дальнейшие спавны «на лету»
     this.applyQuickEase();
+
+    // Если заряд ремонта был полон (копался при целостном корпусе) — лечимся
+    this.tryAutoRepair();
 
     // Неуязвимость на время: игрока нельзя задеть повторно
     this.player.setAlpha(0.35);

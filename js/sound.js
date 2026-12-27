@@ -706,6 +706,17 @@ const Sfx = {
     this._noiseAt(0.035, 0.04, now + 0.11, { type: 'highpass', freq: 2700 });
   },
 
+  // Предупреждение об атаке врага: короткий нарастающий сигнал (телеграф)
+  telegraph() {
+    if (!this.enabled || !this.ctx) return;
+    const t = Date.now();
+    if (t - (this._lastTelegraph || 0) < 160) return;
+    this._lastTelegraph = t;
+    const now = this.ctx.currentTime;
+    this._tone(520, 0.09, 'triangle', 0.06, 880, now);
+    this._tone(1040, 0.06, 'sine', 0.028, 1240, now + 0.09);
+  },
+
   // Попадание по хитину: глухой удар
   hit() {
     this._tone(190, 0.07, 'triangle', 0.11, 110);

@@ -67,6 +67,22 @@ class Controls {
     // Гироскоп: подхватываем настройку и калибруемся на старте забега
     Gyro.init();
     Gyro.calibrate();
+    // На iOS разрешение спрашивается только по жесту: если в меню его
+    // не спросили (например, старт сразу в игре), спросим при первом касании
+    this._gyroAsk = null;
+    if (
+      Gyro.supported && Gyro.enabled && window.isSecureContext &&
+      !Gyro._permissionGranted && !Gyro.hasData
+    ) {
+      this._gyroAsk = () => {
+        window.removeEventListener('touchend', this._gyroAsk, true);
+        window.removeEventListener('click', this._gyroAsk, true);
+        this._gyroAsk = null;
+        Gyro.requestAndEnable();
+      };
+      window.addEventListener('touchend', this._gyroAsk, true);
+      window.addEventListener('click', this._gyroAsk, true);
+    }
 
     // Убираем обработчики при уничтожении сцены
     scene.events.once('shutdown', () => this.destroy());
@@ -213,6 +229,11 @@ class Controls {
   }
 
   destroy() {
+    if (this._gyroAsk) {
+      window.removeEventListener('touchend', this._gyroAsk, true);
+      window.removeEventListener('click', this._gyroAsk, true);
+      this._gyroAsk = null;
+    }
     const input = this.scene.input;
     if (input) {
       input.off('pointerdown', this._onDown);

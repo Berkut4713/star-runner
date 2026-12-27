@@ -242,7 +242,9 @@ class MenuScene extends Phaser.Scene {
       if (this._hitButton(this.gyroButton, ev) || this._hitButton(this.settingsButton, ev) ||
           this._hitButton(this.screenButton, ev)) return;
       if (!Storage.getSettings().gyro) return; // гироскоп выключен пользователем
-      if (this._autoAsking || Gyro._listening || Gyro.reason === 'denied') return;
+      // _listening здесь не проверяем: Gyro.init() подписывается на события сразу,
+      // но на iOS без requestPermission события не придут — разрешение всё равно нужно спросить
+      if (this._autoAsking || Gyro._permissionGranted || Gyro.hasData || Gyro.reason === 'denied') return;
       this._autoAsking = true;
       Gyro.requestAndEnable().then(() => {
         this._autoAsking = false;

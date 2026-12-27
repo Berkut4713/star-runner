@@ -245,23 +245,32 @@ class GameScene extends Phaser.Scene {
       this.showSectorBanner(1, this.sectorName);
     }
 
-    // --- Кнопка паузы (нужна на телефоне) ---
-    makePanel(this, GAME_WIDTH - 56, 10, 44, 32, { cut: 8 })
+    // --- Кнопка паузы (нужна на телефоне): крупная зона нажатия ---
+    const pauseW = 58;
+    const pauseH = 42;
+    const pauseX = GAME_WIDTH - pauseW - 8;
+    const pauseY = 8;
+    makePanel(this, pauseX, pauseY, pauseW, pauseH, { cut: 8 })
       .setScrollFactor(0)
       .setDepth(79);
-    this.pauseButton = this.add
-      .text(GAME_WIDTH - 34, 15, 'II', {
+    this.add
+      .text(pauseX + pauseW / 2, pauseY + pauseH / 2, 'II', {
         fontFamily: CFG.ui.font,
-        fontSize: '19px',
+        fontSize: '22px',
         color: '#ffb000'
       })
-      .setOrigin(0.5, 0)
+      .setOrigin(0.5)
       .setScrollFactor(0)
-      .setDepth(80)
+      .setDepth(80);
+    // Зона нажатия шире самой плашки — пальцем легче попасть
+    this.pauseButton = this.add
+      .zone(pauseX + pauseW / 2, pauseY + pauseH / 2, pauseW + 10, pauseH + 10)
+      .setScrollFactor(0)
+      .setDepth(82)
       .setInteractive({ useHandCursor: true });
     this.pauseButton.on('pointerdown', (p, x, y, event) => {
       // Останавливаем распространение, чтобы не сработала стрельба
-      event.stopPropagation();
+      if (event && event.stopPropagation) event.stopPropagation();
       this.togglePause();
     });
 

@@ -149,10 +149,25 @@ let rotationTimer = null;
 function checkOrientationFlip() {
   if (rotationReloadStarted) return;
   const landscapeNow = window.innerWidth > window.innerHeight;
-  if (landscapeNow !== initialLandscape) {
-    rotationReloadStarted = true;
-    window.location.reload();
+  if (landscapeNow === initialLandscape) return;
+
+  // Если идёт забег или открыт экран результата — страницу НЕ перезагружаем,
+  // иначе теряется уровень, счёт и прогресс. Вместо этого ставим игру на паузу:
+  // после возврата в исходную ориентацию размеры мира те же, забег продолжится
+  // с того же места (игрок нажимает «ПРОДОЛЖИТЬ»).
+  const active = game.scene.getScenes(true).map((s) => s.scene.key);
+  if (active.includes('Game') || active.includes('GameOver')) {
+    if (active.includes('Game')) {
+      const gameScene = game.scene.getScene('Game');
+      if (gameScene && gameScene.setPaused && !gameScene.isOver) {
+        gameScene.setPaused(true);
+      }
+    }
+    return;
   }
+
+  rotationReloadStarted = true;
+  window.location.reload();
 }
 
 function onPossibleRotation() {

@@ -15,6 +15,7 @@ const Art = {
     this._createDrone(scene);
     this._createDroneJaw(scene);
     this._createPolyp(scene);
+    this._createBosses(scene);
     this._createAlienParts(scene);
     this._createBullets(scene);
     this._createPickups(scene);

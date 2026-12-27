@@ -17,8 +17,9 @@ class GameScene extends Phaser.Scene {
     this.hp = CFG.player.maxHp; // прочность корпуса (0 — корабль уничтожен)
     this.repairCharge = 0; // заряд ремонта: копится убийствами, полный лечит корпус
     this.comboKills = 0; // серия убийств без урона (множитель очков)
-    this.bossSpawned = false; // страж текущего сектора уже появился?
-    this.bossRef = null; // живой страж сектора (для верхней полосы HP)
+    this.bossSpawned = false; // босс текущего сектора уже появился?
+    this.bossRef = null; // живой босс сектора (для верхней полосы HP)
+    this.bossHistory = []; // последние два типа боссов — без повторов подряд и через один
     // Анимация полоски корпуса: розовый хвост урона и рост лечения (мс времени старта, 0 — не идёт)
     this.hpGhostStart = 0;
     this.hpGhostFrom = 0;
@@ -586,7 +587,7 @@ class GameScene extends Phaser.Scene {
     }
   }
 
-  // Верхняя полоса здоровья стража сектора (или скрыта, если стража нет)
+  // Верхняя полоса здоровья босса сектора (или скрыта, если босса нет)
   drawBossHud() {
     if (!this.bossGfx) return;
     const boss = this.bossRef;
@@ -595,10 +596,15 @@ class GameScene extends Phaser.Scene {
     this.bossNameText.setVisible(alive);
     if (!alive) return;
 
+    const bossType = boss.getData('bossType') || 'polyp';
+    const bossName = boss.getData('bossName') || this.bossDisplayName(bossType);
     const maxHp = boss.getData('maxHp') || CFG.miniBoss.hp;
     const hp = Math.max(0, boss.getData('hp') || 0);
     const ratio = Math.max(0, Math.min(1, hp / maxHp));
     const rage = !!boss.getData('rage');
+    // Цвет полосы и имени у каждого босса свой (в ярости — красный у всех)
+    const typeColor = bossType === 'ray' ? 0xffb04a : bossType === 'hive' ? 0xc9ff7a : 0xff8a3c;
+    const typeText = bossType === 'ray' ? '#ffd27a' : bossType === 'hive' ? '#c9ff7a' : '#ff9a6a';
     const w = 300;
     const h = 14;
     const x = Math.round(GAME_WIDTH / 2 - w / 2);
@@ -607,19 +613,49 @@ class GameScene extends Phaser.Scene {
     g.clear();
     g.fillStyle(0x121718, 0.92);
     g.fillRect(x, y, w, h);
-    g.lineStyle(1.5, rage ? 0xff3b30 : CFG.colors.accent, 0.9);
+    g.lineStyle(1.5, rage ? 0xff3b30 : typeColor, 0.9);
     g.strokeRect(x, y, w, h);
     if (ratio > 0) {
-      g.fillStyle(rage ? 0xff3b30 : 0xff8a3c, 1);
+      g.fillStyle(rage ? 0xff3b30 : typeColor, 1);
       g.fillRect(x + 2, y + 2, (w - 4) * ratio, h - 4);
     }
     // Риска половины HP (переход в ярость)
     g.lineStyle(1, 0xffffff, 0.4);
     g.lineBetween(x + w / 2, y, x + w / 2, y + h);
     this.bossNameText.setText(
-      (rage ? 'СТРАЖ СЕКТОРА — ЯРОСТЬ  ' : 'СТРАЖ СЕКТОРА  ') + Math.ceil(hp) + ' / ' + maxHp
+      (rage ? bossName + ' — ЯРОСТЬ  ' : bossName + '  ') + Math.ceil(hp) + ' / ' + maxHp
     );
-    this.bossNameText.setColor(rage ? '#ff3b30' : '#ff9a6a');
+    this.bossNameText.setColor(rage ? '#ff3b30' : typeText);
+  }
+
+  // Параметры босса по типу (полип — CFG.miniBoss, остальные — CFG.bosses)
+  bossConfig(type) {
+    if (type === 'ray') return CFG.bosses.ray;
+    if (type === 'hive') return CFG.bosses.hive;
+    return CFG.miniBoss;
+  }
+
+  bossDisplayName(type) {
+    if (type === 'ray') return CFG.bosses.ray.name;
+    if (type === 'hive') return CFG.bosses.hive.name;
+    return 'СТРАЖ СЕКТОРА';
+  }
+
+  // Случайный выбор типа босса на сектор: первый босс — полип (знакомство),
+  // дальше случайно из остальных типов, но один и тот же не повторяется
+  // два раза подряд.
+  chooseBossType() {
+    const order = CFG.bosses.order;
+    if (!this.bossHistory.length) {
+      this.bossHistory.push(CFG.bosses.firstType || 'polyp');
+      return this.bossHistory[0];
+    }
+    const last = this.bossHistory[this.bossHistory.length - 1];
+    const pool = order.filter((t) => t !== last);
+    const pick = Phaser.Math.RND.pick(pool.length ? pool : order);
+    this.bossHistory.push(pick);
+    if (this.bossHistory.length > 2) this.bossHistory.shift();
+    return pick;
   }
 
   // Если шейдерные планеты слишком дорогие для устройства — тихо
@@ -1163,29 +1199,50 @@ class GameScene extends Phaser.Scene {
     }
   }
 
-  // Появление стража сектора: большой полип с веером кислоты
+  // Появление босса сектора: тип выбирается по истории секторов
   spawnMiniBoss() {
-    const boss = this.spawnEnemy({ miniBoss: true });
+    const type = this.chooseBossType();
+    const cfg = this.bossConfig(type);
+    const boss = this.spawnEnemy({ miniBoss: true, bossType: type });
     this.bossRef = boss || null;
     if (boss) {
-      boss.setData('nextShotKind', 'fan');
+      const firstKind = type === 'ray' ? 'burst' : type === 'hive' ? 'rain' : 'fan';
+      boss.setData('nextShotKind', firstKind);
       boss.setData('bossShotIndex', 0);
+      if (type === 'ray') {
+        boss.setData('rayState', 'enter');
+        boss.setData('burstLeft', 0);
+      }
     }
-    this.showFloatingText(GAME_WIDTH - 130, GAME_HEIGHT * 0.34, 'СТРАЖ СЕКТОРА', '#ff7a3c');
+    const name = this.bossDisplayName(type);
+    const color = type === 'ray' ? '#ffd27a' : type === 'hive' ? '#c9ff7a' : '#ff7a3c';
+    this.showFloatingText(GAME_WIDTH - 150, GAME_HEIGHT * 0.34, name, color);
     Sfx.telegraph();
   }
 
   spawnEnemy(preset) {
     const mini = !!(preset && preset.miniBoss);
+    const bossType = mini ? (preset.bossType || 'polyp') : null;
+    const bcfg = mini ? this.bossConfig(bossType) : null;
+    const isBossRay = mini && bossType === 'ray';
+    const isBossHive = mini && bossType === 'hive';
     // Полипы появляются после polypStartSec, их доля растёт до polypMaxChance
     const polypStart = this.diff.polypStartSec;
     const polypChance = this.elapsed < polypStart
       ? 0
       : Math.min(this.diff.polypMaxChance, (this.elapsed - polypStart) / 120);
-    const isPolyp = mini ? true : Math.random() < polypChance;
+    // Босс-полип — всегда анемон (стиль a), у обычных полипов стиль случайный
+    const isMinion = !!(preset && preset.minion);
+    const isPolyp = mini
+      ? !isBossRay && !isBossHive
+      : isMinion
+        ? false
+        : Math.random() < polypChance;
     // Щитоносец — бегун с энергощитом; появляется после startSec
-    const isShield = mini ? false : !isPolyp && this.elapsed >= CFG.shielded.startSec &&
-      Math.random() < CFG.shielded.chance;
+    const isShield = mini || isMinion
+      ? false
+      : !isPolyp && this.elapsed >= CFG.shielded.startSec &&
+        Math.random() < CFG.shielded.chance;
 
     // Вариант окраса: тёмный, чуть светлее с полосами или холодный с крапиной
     const variant = Phaser.Math.Between(0, Art.ALIEN_SKIN_COUNT - 1);
@@ -1193,17 +1250,28 @@ class GameScene extends Phaser.Scene {
     const suffix = skin.key;
 
     // Сидячая тварь: три стиля — анемон, медуза, цветок-рот
-    const pStyle = isPolyp ? Phaser.Math.RND.pick(Art.POLYP_STYLES) : null;
+    const pStyle = isPolyp
+      ? (mini ? Art.POLYP_STYLES[0] : Phaser.Math.RND.pick(Art.POLYP_STYLES))
+      : null;
 
-    const y = Phaser.Math.Between(60, GAME_HEIGHT - 60);
-    const key = isPolyp ? 'polyp-' + pStyle.key + suffix : 'drone' + suffix;
-    const enemy = this.enemies.create(GAME_WIDTH + 60, y, key);
+    const y = preset && preset.y !== undefined
+      ? preset.y
+      : Phaser.Math.Between(60, GAME_HEIGHT - 60);
+    const x = preset && preset.x !== undefined ? preset.x : GAME_WIDTH + 60;
+    const key = isBossRay
+      ? 'boss-ray'
+      : isBossHive
+        ? 'boss-hive'
+        : isPolyp
+          ? 'polyp-' + pStyle.key + suffix
+          : 'drone' + suffix;
+    const enemy = this.enemies.create(x, y, key);
 
     // Крупнее на экране — страшнее. Плюс у каждой твари свой размер.
     // Масштаб спрайта учитывает разрешение текстуры.
     const vis = CFG.art.alienScale / this.texScale;
     const sizeFactor = mini
-      ? CFG.miniBoss.sizeFactor
+      ? bcfg.sizeFactor
       : isPolyp
         ? Phaser.Math.FloatBetween(0.95, 1.35)
         : Phaser.Math.FloatBetween(0.68, 1.38);
@@ -1215,22 +1283,30 @@ class GameScene extends Phaser.Scene {
         ? (sizeFactor - 0.95) / 0.4
         : (sizeFactor - 0.68) / 0.7;
     const sc = vis * sizeFactor;
-    const behavior = isPolyp
+    const behavior = isPolyp || mini
       ? 'sessile'
-      : Phaser.Math.RND.pick(['weave', 'dive', 'zigzag', 'lunge']);
+      : preset && preset.behavior
+        ? preset.behavior
+        : Phaser.Math.RND.pick(['weave', 'dive', 'zigzag', 'lunge']);
 
     enemy.setDepth(18).setScale(sc);
     enemy.body.setAllowGravity(false);
-    const enemyHp = mini ? CFG.miniBoss.hp : isPolyp ? 4 : 1;
+    const enemyHp = mini ? bcfg.hp : isPolyp ? 4 : 1;
     enemy.setData('hp', enemyHp);
     enemy.setData('maxHp', enemyHp);
     enemy.setData('miniBoss', mini);
-    enemy.setData('type', isPolyp ? 'polyp' : 'drone');
-    // Урон при таране: страж бьёт больнее всех, полип сильнее щитоносца
+    if (mini) {
+      enemy.setData('bossType', bossType);
+      enemy.setData('bossName', this.bossDisplayName(bossType));
+    }
+    if (isMinion) enemy.setData('minion', true);
+    // Боссы всех типов идут по ветке крупных тварей ('polyp')
+    enemy.setData('type', isPolyp || mini ? 'polyp' : 'drone');
+    // Урон при таране: босс бьёт больнее всех, полип сильнее щитоносца
     enemy.setData(
       'ramDamage',
       mini
-        ? CFG.miniBoss.ramDamage
+        ? bcfg.ramDamage
         : isPolyp
           ? CFG.player.hitDamage.polyp
           : isShield
@@ -1238,7 +1314,7 @@ class GameScene extends Phaser.Scene {
             : CFG.player.hitDamage.drone
     );
     enemy.setData('shieldHp', isShield ? CFG.shielded.shieldHp : 0);
-    enemy.setData('points', mini ? CFG.miniBoss.points : isShield ? CFG.score.shielded : 0);
+    enemy.setData('points', mini ? bcfg.points : isShield ? CFG.score.shielded : 0);
     enemy.setData('style', pStyle ? pStyle.key : null);
     enemy.setData('skin', variant);
     enemy.setData('sizeFactor', sizeFactor);
@@ -1285,6 +1361,40 @@ class GameScene extends Phaser.Scene {
         repeat: -1,
         ease: 'Sine.easeInOut'
       });
+    } else if (isBossRay) {
+      // Хитбокс ската — по бронированному корпусу (крылья и хвост декоративные)
+      const P = Art.BOSS_PARTS.ray;
+      const r = (P.hitR * sizeFactor) / sc;
+      enemy.setCircle(
+        r,
+        (P.texW * this.texScale) / 2 - r,
+        (P.texH * this.texScale) / 2 - r
+      );
+      enemy.setData('baseVx', 0);
+      enemy.setData('canShoot', true);
+      enemy.setData('muzzle', 58);
+    } else if (isBossHive) {
+      // Хитбокс матки — по раздутому брюху (лапы и яйцеклады декоративные)
+      const P = Art.BOSS_PARTS.hive;
+      const r = (P.hitR * sizeFactor) / sc;
+      enemy.setCircle(
+        r,
+        (P.texW * this.texScale) / 2 - r,
+        (P.texH * this.texScale) / 2 - r
+      );
+      enemy.setData('baseVx', 0);
+      enemy.setData('canShoot', true);
+      enemy.setData('muzzle', 40);
+      // Брюхо матки тяжело дышит
+      this.tweens.add({
+        targets: enemy,
+        scaleX: { from: sc, to: sc * 1.035 },
+        scaleY: { from: sc, to: sc * 0.965 },
+        duration: Phaser.Math.Between(1800, 2600),
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut'
+      });
     } else {
       const r = (13 * sizeFactor) / sc;
       enemy.setCircle(
@@ -1313,12 +1423,17 @@ class GameScene extends Phaser.Scene {
     }
 
     // Кислотное свечение позади врага — читаемость тёмного хитина.
-    // Цвет свечения свой у каждого окраса, яркость пульсирует.
-    const glowScale = (isPolyp ? 0.8 : 0.45) * sizeFactor;
+    // Цвет свечения свой у каждого окраса и типа босса, яркость пульсирует.
+    const glowScale = isBossRay
+      ? 1.35
+      : isBossHive
+        ? 1.75
+        : (isPolyp ? 0.8 : 0.45) * sizeFactor;
+    const glowTint = isBossRay ? 0xffb04a : isBossHive ? 0xc9ff7a : skin.glow;
     const glow = this.add
       .image(enemy.x, enemy.y, 'glow')
       .setDepth(17)
-      .setTint(skin.glow)
+      .setTint(glowTint)
       .setAlpha(isPolyp ? 0.3 : 0.22)
       .setScale(glowScale)
       .setBlendMode(Phaser.BlendModes.ADD);
@@ -1348,6 +1463,10 @@ class GameScene extends Phaser.Scene {
         .setAlpha(0.85);
       enemy.setData('shieldSprite', shieldSprite);
     }
+
+    // Шарнирные детали новых боссов (крылья/хвост/жвала или лапы/яйцеклады)
+    if (isBossRay) this.setupRayBossParts(enemy, sc, k, extra);
+    if (isBossHive) this.setupHiveBossParts(enemy, sc, k, extra);
 
     if (isPolyp) {
       // Щупальца: цепочки спрайтов вокруг тела. У цветка — одиночные лепестки.
@@ -1396,7 +1515,7 @@ class GameScene extends Phaser.Scene {
       enemy.setData('bodyFreq', Phaser.Math.FloatBetween(0.7, 1.3));
       enemy.setData('bodyAmp', Phaser.Math.FloatBetween(0.008, 0.02));
       enemy.setData('bobAmp', Phaser.Math.FloatBetween(4, 9));
-    } else {
+    } else if (!mini) {
       // Хвост-хлыст бегуна: четыре сегмента с бегущей волной
       const tailOx = 16 * k;
       const tailOy = 2 * k;
@@ -1474,7 +1593,7 @@ class GameScene extends Phaser.Scene {
     });
 
     // Маркер у правого края: подсказка, на какой высоте появится враг
-    if (!mini) {
+    if (!mini && !(preset && preset.x !== undefined)) {
       const mark = this.add.rectangle(GAME_WIDTH - 8, y, 8, 34, 0xffb000, 0.85).setDepth(25);
       this.tweens.add({
         targets: mark,
@@ -1485,6 +1604,181 @@ class GameScene extends Phaser.Scene {
       });
     }
     return enemy;
+  }
+
+  // --- Шарнирные детали «Крейсера-ската» --------------------------------
+  // Две цепочки крыльев (3 сегмента), хвост-хлыст (5 сегментов + жало)
+  // и две жвалы-клешни. Всё анимируется в updateEntities.
+  setupRayBossParts(enemy, sc, k, extra) {
+    const P = Art.BOSS_PARTS.ray;
+    const cx = P.texW / 2;
+    const cy = P.texH / 2;
+
+    // Крылья: у каждого свой взмах всей плоскостью и волна по сегментам
+    const wings = P.wings.map((spec) => {
+      const segs = [];
+      for (let i = 0; i < P.wingSegs; i++) {
+        const seg = this.add
+          .image(enemy.x, enemy.y, P.wingSegKey)
+          .setScale(sc * (1 - i * 0.1))
+          .setDepth(17.7 - i * 0.005) // крылья за корпусом
+          .setOrigin(P.wingOrigin[0], P.wingOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      }
+      return {
+        segs: segs,
+        ox: (spec.hx - cx) * k,
+        oy: (spec.hy - cy) * k,
+        base: spec.base,
+        dir: spec.dir,
+        phase: Math.random() * Math.PI * 2,
+        flapFreq: Phaser.Math.FloatBetween(1.5, 2.1),
+        flapAmp: Phaser.Math.FloatBetween(0.2, 0.32),
+        waveFreq: Phaser.Math.FloatBetween(2.2, 3.0),
+        waveAmp: Phaser.Math.FloatBetween(0.13, 0.22)
+      };
+    });
+    enemy.setData('wings', wings);
+
+    // Хвост-хлыст: анимируется общим аниматором хвостов (как у бегунов)
+    const tailSegs = [];
+    for (let i = 0; i < P.tailSegs; i++) {
+      const key = i === P.tailSegs - 1 ? P.tailTipKey : P.tailSegKey;
+      const seg = this.add
+        .image(enemy.x, enemy.y, key)
+        .setScale(sc * (1 - i * 0.07))
+        .setDepth(17.6)
+        .setOrigin(P.tailOrigin[0], P.tailOrigin[1]);
+      tailSegs.push(seg);
+      extra.push(seg);
+    }
+    enemy.setData('tailSegs', tailSegs);
+    enemy.setData('tailOx', (P.tailRoot.hx - cx) * k);
+    enemy.setData('tailOy', (P.tailRoot.hy - cy) * k);
+    enemy.setData('tailFreq', Phaser.Math.FloatBetween(2.4, 3.2));
+    enemy.setData('tailAmp', Phaser.Math.FloatBetween(0.34, 0.5));
+    enemy.setData('tailPhase2', Math.random() * Math.PI * 2);
+    enemy.setData('tailBase', 0.18);
+
+    // Жвалы-клешни: раскрываются в покое и хищно распахиваются на атаке
+    const jaws = P.jaws.map((spec) => {
+      const segs = [];
+      for (let i = 0; i < spec.segs; i++) {
+        const seg = this.add
+          .image(enemy.x, enemy.y, P.jawKey)
+          .setScale(sc * (1 - i * 0.14))
+          .setDepth(18.2)
+          .setOrigin(P.jawOrigin[0], P.jawOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      }
+      return {
+        segs: segs,
+        ox: (spec.hx - cx) * k,
+        oy: (spec.hy - cy) * k,
+        base: spec.base,
+        dir: spec.dir,
+        phase: Math.random() * Math.PI * 2
+      };
+    });
+    enemy.setData('bossJaws', jaws);
+    enemy.setData('jawFreq', Phaser.Math.FloatBetween(1.6, 2.4));
+    enemy.setData('jawSnarl', 0);
+
+    // Корпус чуть покачивается в полёте
+    enemy.setData('bodyFreq', Phaser.Math.FloatBetween(1.6, 2.2));
+    enemy.setData('bodyAmp', Phaser.Math.FloatBetween(0.035, 0.05));
+  }
+
+  // --- Шарнирные детали «Матки улья» ------------------------------------
+  // Четыре хватательные лапы (по 4 сегмента с изгибом в суставах),
+  // два длинных яйцеклада (по 6 сегментов) и две жвалы (по 2 сегмента).
+  setupHiveBossParts(enemy, sc, k, extra) {
+    const P = Art.BOSS_PARTS.hive;
+    const cx = P.texW / 2;
+    const cy = P.texH / 2;
+
+    // Лапы: используется общий аниматор конечностей (data 'limbs')
+    const limbs = P.limbs.map((spec) => {
+      const segs = [];
+      for (let i = 0; i < spec.segs; i++) {
+        const key = i === spec.segs - 1 ? P.limbTipKey : P.limbSegKey;
+        const seg = this.add
+          .image(enemy.x, enemy.y, key)
+          .setScale(sc * spec.scale * (0.62 - i * 0.05))
+          .setDepth(i === spec.segs - 1 ? 18.5 : 17.8)
+          .setOrigin(P.limbOrigin[0], P.limbOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      }
+      return {
+        segs: segs,
+        ox: (spec.hx - cx) * k,
+        oy: (spec.hy - cy) * k,
+        base: spec.base,
+        freq: Phaser.Math.FloatBetween(1.1, 1.9),
+        amp: Phaser.Math.FloatBetween(0.2, 0.38),
+        phase: Math.random() * Math.PI * 2,
+        elbow: Phaser.Math.FloatBetween(0.22, 0.42),
+        bendSign: spec.bendSign,
+        elbowPhase: Math.random() * Math.PI * 2
+      };
+    });
+    enemy.setData('limbs', limbs);
+
+    // Яйцеклады-хлысты: цепочки с бегущей волной (общий аниматор 'tents')
+    const tendrils = P.tendrils.map((spec) => {
+      const segs = [];
+      for (let i = 0; i < P.tendrilSegs; i++) {
+        const key = i === P.tendrilSegs - 1 ? P.tendrilTipKey : P.tendrilSegKey;
+        const seg = this.add
+          .image(enemy.x, enemy.y, key)
+          .setScale(sc * (0.8 - i * 0.07))
+          .setDepth(18.35)
+          .setOrigin(P.tendrilOrigin[0], P.tendrilOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      }
+      return {
+        segs: segs,
+        ox: (spec.hx - cx) * k,
+        oy: (spec.hy - cy) * k,
+        base: spec.base,
+        freq: Phaser.Math.FloatBetween(1.0, 1.6),
+        amp: Phaser.Math.FloatBetween(0.22, 0.34),
+        phase: Math.random() * Math.PI * 2
+      };
+    });
+    enemy.setData('tents', tendrils);
+
+    // Жвалы вокруг пасти: по два сегмента
+    const jaws = P.jaws.map((spec) => {
+      const segs = [];
+      for (let i = 0; i < spec.segs; i++) {
+        const seg = this.add
+          .image(enemy.x, enemy.y, P.jawKey)
+          .setScale(sc * (0.9 - i * 0.14))
+          .setDepth(18.3)
+          .setOrigin(P.jawOrigin[0], P.jawOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      }
+      return {
+        segs: segs,
+        ox: (spec.hx - cx) * k,
+        oy: (spec.hy - cy) * k,
+        base: spec.base,
+        dir: spec.dir,
+        phase: Math.random() * Math.PI * 2
+      };
+    });
+    enemy.setData('bossJaws', jaws);
+    enemy.setData('jawFreq', Phaser.Math.FloatBetween(1.2, 1.8));
+    enemy.setData('jawSnarl', 0);
+
+    enemy.setData('bodyFreq', Phaser.Math.FloatBetween(0.7, 1.1));
+    enemy.setData('bodyAmp', Phaser.Math.FloatBetween(0.02, 0.035));
   }
 
   spawnPickup() {
@@ -1631,6 +1925,9 @@ class GameScene extends Phaser.Scene {
       const behavior = e.getData('behavior') || 'weave';
       const baseVx = e.getData('baseVx');
 
+      // Босс сектора: переход в ярость при HP <= половины (для всех типов)
+      if (e.getData('miniBoss')) this.updateBossRage(e);
+
       // Каждая тварь двигается по-своему
       if (type === 'drone') {
         const baseY = e.getData('baseY');
@@ -1666,37 +1963,45 @@ class GameScene extends Phaser.Scene {
         }
       } else if (type === 'polyp') {
         if (e.getData('miniBoss')) {
-          // Страж: входит в кадр, зависает справа и медленно ведёт прицел по игроку.
-          // В ярости (HP <= половины) маневрирует быстрее и меняет цвет.
-          const maxHp = e.getData('maxHp') || CFG.miniBoss.hp;
-          const hp = e.getData('hp') || 0;
-          const rage = hp > 0 && hp <= maxHp / 2;
-          if (rage && !e.getData('rage')) {
-            e.setData('rage', true);
-            this.showFloatingText(e.x, e.y - 70, 'ЯРОСТЬ', '#ff3b30');
-            this.cameras.main.shake(220, 0.01);
-            Sfx.telegraph();
-            const g0 = e.getData('glow');
-            if (g0 && g0.active) g0.setTint(0xff5a3c);
-            this.refreshStatusTint(e);
+          const bossType = e.getData('bossType') || 'polyp';
+          if (bossType === 'ray') {
+            this.updateRayBoss(e, dt, phase, CFG.bosses.ray);
+          } else if (bossType === 'hive') {
+            this.updateHiveBoss(e, dt, phase, CFG.bosses.hive);
+          } else {
+            // Страж-полип: входит в кадр, зависает справа и ведёт прицел по игроку.
+            // В ярости (HP <= половины) маневрирует быстрее и меняет цвет.
+            const rage = !!e.getData('rage');
+            const holdX = GAME_WIDTH - CFG.miniBoss.holdXOffset;
+            const baseY = e.getData('baseY');
+            const targetY = Phaser.Math.Clamp(this.player.y, 100, GAME_HEIGHT - 100);
+            const trackK = Math.min(1, (rage ? 1.5 : 0.7) * dt * this.slowMul());
+            const nextBase = Phaser.Math.Linear(baseY, targetY, trackK);
+            e.setData('baseY', nextBase);
+            const wantY = nextBase + Math.sin(this.enemyTime * (rage ? 1.8 : 1.1) + phase) *
+              (e.getData('bobAmp') || 6);
+            // Двигаем через скорость тела (чтобы хитбокс не расходился с картинкой):
+            // вход в кадр к точке зависания справа и плавное сопровождение по вертикали
+            e.setVelocityX(Phaser.Math.Clamp((holdX - e.x) * 1.4, -220, 60));
+            e.setVelocityY(Phaser.Math.Clamp((wantY - e.y) * 3.0, -170, 170));
           }
-          const holdX = GAME_WIDTH - CFG.miniBoss.holdXOffset;
-          // Плавно ведёт базу по вертикали за игроком
-          const baseY = e.getData('baseY');
-          const targetY = Phaser.Math.Clamp(this.player.y, 100, GAME_HEIGHT - 100);
-          const trackK = Math.min(1, (rage ? 1.5 : 0.7) * dt * this.slowMul());
-          const nextBase = Phaser.Math.Linear(baseY, targetY, trackK);
-          e.setData('baseY', nextBase);
-          const wantY = nextBase + Math.sin(this.enemyTime * (rage ? 1.8 : 1.1) + phase) *
-            (e.getData('bobAmp') || 6);
-          // Двигаем через скорость тела (чтобы хитбокс не расходился с картинкой):
-          // вход в кадр к точке зависания справа и плавное сопровождение по вертикали
-          e.setVelocityX(Phaser.Math.Clamp((holdX - e.x) * 1.4, -220, 60));
-          e.setVelocityY(Phaser.Math.Clamp((wantY - e.y) * 3.0, -170, 170));
         } else {
           // Сидячая тварь: медленно покачивается на месте, не маневрирует
           e.y = e.getData('baseY') + Math.sin(this.enemyTime * 1.1 + phase) *
             (e.getData('bobAmp') || 5);
+        }
+      }
+
+      // Очередь «Крейсера-ската»: капли летят по одной через паузу
+      if (e.getData('miniBoss') && (e.getData('bossType') || 'polyp') === 'ray') {
+        const burstLeft = e.getData('burstLeft') || 0;
+        if (burstLeft > 0 && this.gameTime >= (e.getData('burstNextAt') || 0) &&
+            e.getData('rayState') !== 'dive') {
+          const spread = e.getData('burstSpread') || 0.05;
+          const ang = this.aimAngle(e) + Phaser.Math.FloatBetween(-spread, spread);
+          this.fireEnemyAngles(e, [ang], ang);
+          e.setData('burstLeft', burstLeft - 1);
+          e.setData('burstNextAt', this.gameTime + CFG.bosses.ray.burstGapMs / 1000);
         }
       }
 
@@ -1947,43 +2252,130 @@ class GameScene extends Phaser.Scene {
         jaw.setRotation(rot + jawCfg.sign * open);
       }
 
-      // Враги ушли за левый край — убираем
-      if (e.x < -80) {
+      // Крылья «Крейсера-ската»: взмах всей плоскостью + бегущая волна
+      // по сегментам; при нырке крылья прижимаются назад.
+      const wings = e.getData('wings');
+      if (wings && wings.length) {
+        const wrot = e.rotation || 0;
+        const wcos = Math.cos(wrot);
+        const wsin = Math.sin(wrot);
+        const rayState = e.getData('rayState') || 'hover';
+        const sweep = rayState === 'dive' ? 0.5 : 0;
+        for (let wi = 0; wi < wings.length; wi++) {
+          const wing = wings[wi];
+          const chain = wing.segs;
+          if (!chain || !chain.length || !chain[0].active) continue;
+          let ang = wing.base + wrot - sweep * wing.dir +
+            wing.dir * Math.sin(this.enemyTime * wing.flapFreq + wing.phase) * wing.flapAmp;
+          let px = e.x + wing.ox * wcos - wing.oy * wsin;
+          let py = e.y + wing.ox * wsin + wing.oy * wcos;
+          for (let si = 0; si < chain.length; si++) {
+            const seg = chain[si];
+            if (!seg.active) continue;
+            seg.setPosition(px, py);
+            seg.setRotation(ang);
+            const len = seg.displayWidth * 0.78;
+            px += Math.cos(ang) * len;
+            py += Math.sin(ang) * len;
+            // Локтевой сустав каждого сегмента гнётся со сдвигом фазы
+            ang += wing.dir * Math.sin(
+              this.enemyTime * wing.waveFreq + wing.phase - (si + 1) * 0.9
+            ) * wing.waveAmp;
+          }
+        }
+      }
+
+      // Жвалы боссов (цепочки): ритмично приоткрыты и распахиваются на атаке
+      const bossJaws = e.getData('bossJaws');
+      if (bossJaws && bossJaws.length) {
+        const jrot = e.rotation || 0;
+        const jcos = Math.cos(jrot);
+        const jsin = Math.sin(jrot);
+        const jfreq = e.getData('jawFreq') || 1.6;
+        const attackOpen = e.getData('jawSnarl') || 0;
+        const snarlNow = Math.max(0, attackOpen - dt * 1.2);
+        e.setData('jawSnarl', snarlNow);
+        const open = 0.16 + 0.16 * Math.abs(Math.sin(this.enemyTime * jfreq)) +
+          attackOpen * 0.85;
+        for (let ji = 0; ji < bossJaws.length; ji++) {
+          const jaw = bossJaws[ji];
+          const chain = jaw.segs;
+          if (!chain || !chain.length || !chain[0].active) continue;
+          let ang = jaw.base + jrot + jaw.dir * open;
+          let px = e.x + jaw.ox * jcos - jaw.oy * jsin;
+          let py = e.y + jaw.ox * jsin + jaw.oy * jcos;
+          for (let si = 0; si < chain.length; si++) {
+            const seg = chain[si];
+            if (!seg.active) continue;
+            seg.setPosition(px, py);
+            seg.setRotation(ang);
+            const len = seg.displayWidth * 0.8;
+            px += Math.cos(ang) * len;
+            py += Math.sin(ang) * len;
+            // Второй сегмент жвалы поджимается сильнее при раскрытии
+            ang += jaw.dir * open * 0.55;
+          }
+        }
+      }
+
+      // Враги ушли за левый край — убираем (кроме ската в нырке:
+      // он уходит за край и возвращается справа)
+      const rayInDive = e.getData('miniBoss') &&
+        (e.getData('bossType') || 'polyp') === 'ray' &&
+        e.getData('rayState') === 'dive';
+      if (e.x < -80 && !rayInDive) {
         this.destroyEnemyVisuals(e);
         e.destroy();
         return;
       }
 
-      // Сидячая тварь стреляет, если она на экране; перед плевком — телеграф
-      if (e.getData('canShoot') && e.x < GAME_WIDTH - 40) {
+      // Стреляющие враги и боссы: телеграф, затем атака
+      const isBossNow = !!e.getData('miniBoss');
+      const bossTypeNow = isBossNow ? (e.getData('bossType') || 'polyp') : null;
+      const rayDiving = bossTypeNow === 'ray' && e.getData('rayState') === 'dive';
+      if (e.getData('canShoot') && e.x < GAME_WIDTH - 40 && !rayDiving) {
         const nextShot = e.getData('nextShot');
-        const lead = e.getData('miniBoss')
+        const lead = isBossNow
           ? CFG.enemyTelegraph.bossLeadSec
           : CFG.enemyTelegraph.spitLeadSec;
         if (this.gameTime >= nextShot - lead && !e.getData('shotTel')) {
           e.setData('shotTel', true);
-          this.startTelegraph(e, 0x9bff4d, lead);
+          const telColor = bossTypeNow === 'hive'
+            ? 0xc9ff7a
+            : bossTypeNow === 'ray'
+              ? 0xffb000
+              : 0x9bff4d;
+          this.startTelegraph(e, telColor, lead);
         }
         if (this.gameTime >= nextShot) {
           this.enemyShoot(e);
           e.setData('shotTel', false);
-          const isMini = !!e.getData('miniBoss');
           const rage = !!e.getData('rage');
-          const minMs = isMini
-            ? (rage ? CFG.miniBoss.rageShotMinMs : CFG.miniBoss.shotMinMs)
+          const cfg = isBossNow ? this.bossConfig(bossTypeNow) : null;
+          const minMs = isBossNow
+            ? (rage ? cfg.rageShotMinMs : cfg.shotMinMs)
             : this.diff.polypShotMinMs;
-          const maxMs = isMini
-            ? (rage ? CFG.miniBoss.rageShotMaxMs : CFG.miniBoss.shotMaxMs)
+          const maxMs = isBossNow
+            ? (rage ? cfg.rageShotMaxMs : cfg.shotMaxMs)
             : this.diff.polypShotMaxMs;
           e.setData('nextShot', this.gameTime + Phaser.Math.Between(
             Math.round(minMs),
             Math.round(maxMs)
           ) / 1000);
-          if (isMini) {
+          if (isBossNow) {
             const idx = (e.getData('bossShotIndex') || 0) + 1;
             e.setData('bossShotIndex', idx);
-            // В ярости каждая вторая атака — кольцо кислоты во все стороны
-            e.setData('nextShotKind', rage && idx % 2 === 1 ? 'ring' : 'fan');
+            if (bossTypeNow === 'ray') {
+              // В ярости каждая вторая атака — нырок через экран
+              e.setData('nextShotKind',
+                rage && idx % cfg.diveRageEvery === 0 ? 'dive' : 'burst');
+            } else if (bossTypeNow === 'hive') {
+              // Матка чередует кислотный дождь и выводок дронов
+              e.setData('nextShotKind', idx % 2 === 1 ? 'spawn' : 'rain');
+            } else {
+              // Полип: в ярости каждая вторая атака — кольцо кислоты
+              e.setData('nextShotKind', rage && idx % 2 === 1 ? 'ring' : 'fan');
+            }
           }
         }
       }
@@ -2020,12 +2412,20 @@ class GameScene extends Phaser.Scene {
   }
 
   // План выстрела врага: обычный полип — одна капля в игрока,
-  // страж — веер (3, в ярости 5) или кольцо из 8 капель
+  // страж-полип — веер (3, в ярости 5) или кольцо из 8 капель,
+  // скат — одна линия прицела (дальше очередь), матка — без линий (дождь).
   enemyShotAngles(enemy) {
     const dx = this.player.x - enemy.x;
     const dy = this.player.y - enemy.y;
     const baseAng = Math.atan2(dy, dx);
     if (!enemy.getData('miniBoss')) return { baseAng: baseAng, angles: [baseAng] };
+    const bossType = enemy.getData('bossType') || 'polyp';
+    if (bossType === 'ray') {
+      return { baseAng: baseAng, angles: [baseAng] };
+    }
+    if (bossType === 'hive') {
+      return { baseAng: baseAng, angles: [] };
+    }
     const rage = !!enemy.getData('rage');
     if (enemy.getData('nextShotKind') === 'ring') {
       const n = CFG.miniBoss.acidRingCount || 8;
@@ -2037,22 +2437,48 @@ class GameScene extends Phaser.Scene {
     return { baseAng: baseAng, angles: fan.map((o) => baseAng + o) };
   }
 
+  // Угол прицела босса в игрока
+  aimAngle(enemy) {
+    return Math.atan2(this.player.y - enemy.y, this.player.x - enemy.x);
+  }
+
+  // Атака врага: обычные твари и полип-босс стреляют кислотой,
+  // скат — очередью, матка — кислотным дождём или выводком дронов
   enemyShoot(enemy) {
+    const bossType = enemy.getData('miniBoss')
+      ? (enemy.getData('bossType') || 'polyp')
+      : null;
+    if (bossType === 'ray') {
+      const kind = enemy.getData('nextShotKind');
+      if (kind === 'dive' && (enemy.getData('rayState') || 'hover') === 'hover') {
+        this.startRayDive(enemy);
+      } else {
+        this.startRayBurst(enemy);
+      }
+      return;
+    }
+    if (bossType === 'hive') {
+      if (enemy.getData('nextShotKind') === 'spawn') this.spawnHiveMinions(enemy);
+      else this.startAcidRain(enemy);
+      return;
+    }
+    const plan = this.enemyShotAngles(enemy);
+    this.fireEnemyAngles(enemy, plan.angles, plan.baseAng);
+  }
+
+  // Залп: выпускает капли кислоты по заданным углам из пасти/носа врага
+  fireEnemyAngles(enemy, angles, baseAng) {
     // Скорость пули растёт с миром — иначе при стрельбе вправо
     // (по ходу мира) пуля может зависать на месте.
     // Множитель кислоты зависит от скрытой сложности.
     const speed = (350 + this.worldSpeed * 0.5) * this.diff.acidSpeedMul;
-    const plan = this.enemyShotAngles(enemy);
-    const baseAng = plan.baseAng;
-
-    // Вылет из пасти: точка смещена в сторону игрока.
-    // У сидячих тварей рот в центре тела, поэтому смещение небольшое.
     const muzzle = enemy.getData('muzzle') || 20;
+    const aim = baseAng !== undefined ? baseAng : (angles.length ? angles[0] : 0);
 
     // Телеграф отработал — убираем предупреждающие элементы
     this.clearTelegraph(enemy);
 
-    plan.angles.forEach((ang) => {
+    angles.forEach((ang) => {
       const ux = Math.cos(ang);
       const uy = Math.sin(ang);
       const spawnX = enemy.x + ux * muzzle;
@@ -2086,8 +2512,8 @@ class GameScene extends Phaser.Scene {
     Sfx.enemyShoot();
 
     // Короткая вспышка на дуле, чтобы выстрел был читаемым
-    const flashX = enemy.x + Math.cos(baseAng) * muzzle;
-    const flashY = enemy.y + Math.sin(baseAng) * muzzle;
+    const flashX = enemy.x + Math.cos(aim) * muzzle;
+    const flashY = enemy.y + Math.sin(aim) * muzzle;
     const flash = this.add
       .image(flashX, flashY, 'glow')
       .setDepth(16)
@@ -2102,6 +2528,237 @@ class GameScene extends Phaser.Scene {
       duration: 150,
       onComplete: () => flash.destroy()
     });
+  }
+
+  // Очередь «Крейсера-ската»: первая капля сразу, остальные — по таймеру
+  startRayBurst(enemy) {
+    const cfg = CFG.bosses.ray;
+    const rage = !!enemy.getData('rage');
+    const count = rage ? cfg.rageBurst : cfg.burst;
+    enemy.setData('burstLeft', Math.max(0, count - 1));
+    enemy.setData('burstNextAt', this.gameTime + cfg.burstGapMs / 1000);
+    enemy.setData('burstSpread', cfg.burstSpread);
+    enemy.setData('jawSnarl', 0.5);
+    const ang = this.aimAngle(enemy);
+    this.fireEnemyAngles(enemy, [ang], ang);
+  }
+
+  // Нырок «Крейсера-ската» (ярость): разгон через экран на высоте игрока,
+  // уходит за левый край и возвращается справа
+  startRayDive(enemy) {
+    this.clearTelegraph(enemy);
+    enemy.setData('rayState', 'dive');
+    enemy.setData('diveY', Phaser.Math.Clamp(this.player.y, 90, GAME_HEIGHT - 90));
+    enemy.setData('burstLeft', 0);
+    enemy.setData('jawSnarl', 0.6);
+    enemy.setData('diveTrailAt', 0);
+    this.cameras.main.shake(180, 0.008);
+    this.showFloatingText(enemy.x, enemy.y - 64, 'НЫРОК', '#ffb04a');
+    Sfx.telegraph();
+  }
+
+  // Общий переход босса в ярость при HP <= половины
+  updateBossRage(e) {
+    if (e.getData('rage')) return;
+    const maxHp = e.getData('maxHp') || 1;
+    const hp = e.getData('hp') || 0;
+    if (hp <= 0 || hp > maxHp / 2) return;
+    e.setData('rage', true);
+    this.showFloatingText(e.x, e.y - 70, 'ЯРОСТЬ', '#ff3b30');
+    this.cameras.main.shake(220, 0.01);
+    Sfx.telegraph();
+    const g0 = e.getData('glow');
+    if (g0 && g0.active) g0.setTint(0xff5a3c);
+    e.setData('jawSnarl', 0.6);
+    this.refreshStatusTint(e);
+  }
+
+  // Движение «Крейсера-ската»: влёт справа, патрулирование с прицелом,
+  // в ярости — нырок через экран с возвратом
+  updateRayBoss(e, dt, phase, cfg) {
+    const slow = this.slowMul();
+    const state = e.getData('rayState') || 'enter';
+    const holdX = GAME_WIDTH - cfg.holdXOffset;
+    const rage = !!e.getData('rage');
+
+    if (state === 'dive') {
+      const diveY = e.getData('diveY') !== undefined ? e.getData('diveY') : this.player.y;
+      const diveSpeed = cfg.diveSpeed * (rage ? 1.15 : 1) * slow;
+      e.setVelocityX(-diveSpeed);
+      e.setVelocityY(
+        Phaser.Math.Clamp(
+          (diveY + Math.sin(this.enemyTime * 4.5 + phase) * 18 - e.y) * 5.0,
+          -240,
+          240
+        ) * slow
+      );
+      // Шлейф нырка
+      if (this.lungeEmitter && this.time.now >= (e.getData('diveTrailAt') || 0)) {
+        e.setData('diveTrailAt', this.time.now + 38);
+        this.lungeEmitter.emitParticleAt(
+          e.x + 26,
+          e.y + Phaser.Math.Between(-12, 12),
+          1
+        );
+      }
+      // Ушёл за левый край — появляется снова справа
+      if (e.x < -140) {
+        e.body.reset(GAME_WIDTH + 150, Phaser.Math.Clamp(this.player.y, 100, GAME_HEIGHT - 100));
+        e.setData('rayState', 'enter');
+        e.setData('baseY', e.y);
+        e.setData('diveTrailAt', 0);
+        e.setData('nextShot', Math.max(e.getData('nextShot') || 0, this.gameTime + 1.0));
+      }
+      return;
+    }
+
+    const baseY = e.getData('baseY');
+    const targetY = Phaser.Math.Clamp(this.player.y, 100, GAME_HEIGHT - 100);
+    const trackK = Math.min(1, (rage ? 1.3 : 0.9) * dt);
+    const nextBase = Phaser.Math.Linear(baseY, targetY, trackK);
+    e.setData('baseY', nextBase);
+
+    if (state === 'enter') {
+      const wantY = nextBase + Math.sin(this.enemyTime * 1.3 + phase) * 24;
+      e.setVelocityX(Phaser.Math.Clamp((holdX - e.x) * 1.7, -280, 40) * slow);
+      e.setVelocityY(Phaser.Math.Clamp((wantY - e.y) * 3.0, -220, 220) * slow);
+      if (e.x <= holdX + 10) e.setData('rayState', 'hover');
+      return;
+    }
+
+    // Патрулирование: плавные восьмёрки и прицел по игроку
+    const patrol = holdX +
+      Math.sin(this.enemyTime * (rage ? 1.6 : 1.05) + phase) * cfg.patrolAmp;
+    const wantY = nextBase + Math.sin(this.enemyTime * 1.8 + phase) * 22;
+    e.setVelocityX(Phaser.Math.Clamp((patrol - e.x) * 3.2, -330, 330) * slow);
+    e.setVelocityY(Phaser.Math.Clamp((wantY - e.y) * 3.0, -230, 230) * slow);
+  }
+
+  // Движение «Матки улья»: медленно ведёт игрока и делает выпад на атаке
+  updateHiveBoss(e, dt, phase, cfg) {
+    const slow = this.slowMul();
+    const rage = !!e.getData('rage');
+    const holdX = GAME_WIDTH - cfg.holdXOffset;
+    // Затухающий выпад вперёд после атаки
+    const surge = Math.max(0, (e.getData('hiveSurge') || 0) - dt * 1.3);
+    e.setData('hiveSurge', surge);
+    const baseY = e.getData('baseY');
+    const targetY = Phaser.Math.Clamp(this.player.y, 130, GAME_HEIGHT - 130);
+    const trackK = Math.min(1, (rage ? 0.8 : 0.55) * dt);
+    const nextBase = Phaser.Math.Linear(baseY, targetY, trackK);
+    e.setData('baseY', nextBase);
+    const wantX = holdX - surge * 80;
+    const wantY = nextBase + Math.sin(this.enemyTime * 0.9 + phase) * 12;
+    e.setVelocityX(Phaser.Math.Clamp((wantX - e.x) * 2.2, -170, 170) * slow);
+    e.setVelocityY(Phaser.Math.Clamp((wantY - e.y) * 2.4, -150, 150) * slow);
+  }
+
+  // Кислотный дождь матки: метки на земле, затем капли падают сверху
+  startAcidRain(enemy) {
+    const cfg = CFG.bosses.hive;
+    const rage = !!enemy.getData('rage');
+    const count = rage ? cfg.rageRainCount : cfg.rainCount;
+    enemy.setData('hiveSurge', 1);
+    enemy.setData('jawSnarl', 0.7);
+    this.clearTelegraph(enemy);
+    Sfx.enemyShoot();
+    for (let i = 0; i < count; i++) {
+      let x;
+      if (i === 0) {
+        // Первая капля прицельно рядом с игроком
+        x = this.player.x + Phaser.Math.Between(-26, 26);
+      } else {
+        x = this.player.x + Phaser.Math.Between(-cfg.rainSpread, cfg.rainSpread);
+      }
+      x = Phaser.Math.Clamp(x, 36, GAME_WIDTH - 36);
+      const delayMs = cfg.rainFallMs + i * 65;
+      this.spawnAcidDropWarning(x, delayMs, cfg.rainSpeed);
+    }
+  }
+
+  // Метка падения капли (вертикальный луч + пульсирующий круг),
+  // через delayMs на этом месте падает капля кислоты
+  spawnAcidDropWarning(x, delayMs, fallSpeed) {
+    const beam = this.add
+      .rectangle(x, GAME_HEIGHT / 2, 10, GAME_HEIGHT, 0xc9ff7a, 0.07)
+      .setDepth(16);
+    const line = this.add
+      .rectangle(x, GAME_HEIGHT / 2, 2, GAME_HEIGHT, 0x9bff4d, 0.3)
+      .setDepth(16);
+    const mark = this.add
+      .circle(x, GAME_HEIGHT - 18, 12, 0x9bff4d, 0.16)
+      .setStrokeStyle(2, 0x9bff4d, 0.85)
+      .setDepth(16);
+    this.tweens.add({
+      targets: mark,
+      scale: { from: 0.7, to: 1.25 },
+      alpha: { from: 0.9, to: 0.35 },
+      duration: 260,
+      yoyo: true,
+      repeat: -1
+    });
+    this.time.delayedCall(delayMs, () => {
+      if (beam.active) beam.destroy();
+      if (line.active) line.destroy();
+      if (mark.active) {
+        this.tweens.killTweensOf(mark);
+        mark.destroy();
+      }
+      if (this.isOver) return;
+      this.spawnAcidDrop(x, fallSpeed);
+    });
+  }
+
+  // Падающая сверху капля кислоты (использует ту же группу, что и плевки)
+  spawnAcidDrop(x, speed) {
+    const bullet = this.enemyBullets.get(x, -20, 'ebullet');
+    if (!bullet) return;
+    bullet.setActive(true).setVisible(true).setDepth(15);
+    bullet.body.reset(x, -20);
+    bullet.setSize(18, 10);
+    bullet.setRotation(Math.PI / 2);
+    bullet.setVelocity(0, speed);
+    bullet.setData('baseVx', 0);
+    bullet.setData('baseVy', speed);
+    const glow = this.add
+      .image(x, -20, 'glow')
+      .setDepth(14)
+      .setTint(0x9bff4d)
+      .setAlpha(0.7)
+      .setScale(0.42)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    bullet.setData('glow', glow);
+  }
+
+  // Выводок матки: мелкие дроны вылетают из-под брюха (до предела живых)
+  spawnHiveMinions(enemy) {
+    const cfg = CFG.bosses.hive;
+    const rage = !!enemy.getData('rage');
+    let count = rage ? cfg.rageSpawnDrones : cfg.spawnDrones;
+    const alive = this.enemies.getChildren().filter(
+      (e) => e.active && e.getData('minion')
+    ).length;
+    count = Math.min(count, Math.max(0, cfg.maxMinions - alive));
+    enemy.setData('hiveSurge', 1);
+    enemy.setData('jawSnarl', 0.7);
+    this.clearTelegraph(enemy);
+    Sfx.screech();
+    for (let i = 0; i < count; i++) {
+      const m = this.spawnEnemy({
+        x: enemy.x - 34,
+        y: Phaser.Math.Clamp(
+          enemy.y + Phaser.Math.Between(-70, 70),
+          50,
+          GAME_HEIGHT - 50
+        ),
+        behavior: 'dive',
+        minion: true
+      });
+      if (m) {
+        m.setData('minion', true);
+        m.setData('points', 0);
+      }
+    }
   }
 
   // Телеграф атаки: яркая вспышка + пульсирующее кольцо + линии прицела.
@@ -2313,7 +2970,7 @@ class GameScene extends Phaser.Scene {
       if (jaws.active) jaws.destroy();
       enemy.setData('jaw', null);
     }
-    // Щупальца сидячих тварей
+    // Щупальца сидячих тварей и яйцеклады матки
     const tents = enemy.getData('tents');
     if (tents) {
       tents.forEach((tn) => {
@@ -2322,6 +2979,26 @@ class GameScene extends Phaser.Scene {
         });
       });
       enemy.setData('tents', null);
+    }
+    // Крылья ската
+    const wings = enemy.getData('wings');
+    if (wings) {
+      wings.forEach((wing) => {
+        (wing.segs || []).forEach((seg) => {
+          if (seg && seg.active) seg.destroy();
+        });
+      });
+      enemy.setData('wings', null);
+    }
+    // Жвалы боссов (цепочки)
+    const bossJaws = enemy.getData('bossJaws');
+    if (bossJaws) {
+      bossJaws.forEach((jaw) => {
+        (jaw.segs || []).forEach((seg) => {
+          if (seg && seg.active) seg.destroy();
+        });
+      });
+      enemy.setData('bossJaws', null);
     }
   }
 
@@ -2637,6 +3314,7 @@ class GameScene extends Phaser.Scene {
   killEnemy(enemy, byPlayer) {
     const type = enemy.getData('type');
     const isMini = !!enemy.getData('miniBoss');
+    const bossType = enemy.getData('bossType') || 'polyp';
     const customPoints = enemy.getData('points') || 0;
     const basePoints = customPoints > 0 ? customPoints : (type === 'polyp' ? CFG.score.polyp : CFG.score.drone);
     // Серия убийств без урона повышает множитель; таран серию не копит
@@ -2673,7 +3351,10 @@ class GameScene extends Phaser.Scene {
       if (this.bossRef === enemy) this.bossRef = null;
     }
 
-    this.spawnExplosion(enemy.x, enemy.y, type === 'polyp' ? 0x8aff3a : 0x9bff4d, type === 'polyp' ? 18 : 10);
+    const deathCol = type === 'polyp'
+      ? (bossType === 'ray' ? 0xffb04a : bossType === 'hive' ? 0xc9ff7a : 0x8aff3a)
+      : 0x9bff4d;
+    this.spawnExplosion(enemy.x, enemy.y, deathCol, type === 'polyp' ? 18 : 10);
     this.spawnAcidSplash(enemy.x, enemy.y, type === 'polyp' ? 22 : 12);
     this.spawnScreenSplatter(enemy.x, enemy.y, type === 'polyp' ? 3 : 1);
     if (type === 'polyp') {

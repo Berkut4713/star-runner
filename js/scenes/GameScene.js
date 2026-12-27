@@ -1100,10 +1100,22 @@ class GameScene extends Phaser.Scene {
     bullet.setData('damage', o.damage || 1);
     bullet.setData('trailAt', 0);
     bullet.setData('baseSpeed', speed);
+    // Группа переиспользует объекты: обязательно сбрасываем флаг взрывателя,
+    // иначе после первого взрыва шар перестаёт реагировать на врагов рядом
+    bullet.setData('detonating', false);
 
     if (o.kind === 'orb') {
       bullet.setSize(26, 26);
       bullet.setScale(1.15);
+      // Аура вокруг шара: видно, что плазма — не простая пуля
+      const aura = this.add
+        .image(x, y, 'glow')
+        .setDepth(14)
+        .setTint(0xff9a4c)
+        .setAlpha(0.5)
+        .setScale(1.6)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      bullet.setData('glow', aura);
     } else if (o.kind === 'homing') {
       bullet.setSize(16, 16);
       bullet.setScale(1);
@@ -1537,6 +1549,12 @@ class GameScene extends Phaser.Scene {
       }
       if (kind === 'orb') {
         b.setScale(1.15 + Math.sin(this.gameTime * 12) * 0.08);
+        const orbAura = b.getData('glow');
+        if (orbAura && orbAura.active) {
+          orbAura.setPosition(b.x, b.y);
+          orbAura.setAlpha(0.42 + 0.18 * Math.sin(this.gameTime * 14));
+          orbAura.setScale(1.55 + 0.15 * Math.sin(this.gameTime * 10));
+        }
 
         // Плазма — шар с неконтактным взрывателем: рвётся при касании
         // (прямое попадание, урон 4) или пролетая рядом с врагом

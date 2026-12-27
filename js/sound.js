@@ -722,6 +722,16 @@ const Sfx = {
     this._noiseAt(0.06, 0.1, now, { type: 'bandpass', freq: 2400, q: 3 });
   },
 
+  // Взрыв плазменного шара: глухой удар, шипящий разряд и низкий гул
+  plasmaBurst() {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this._noise(0.26, 0.32, { type: 'lowpass', freq: 1200, sweepTo: 170 });
+    this._tone(125, 0.28, 'sine', 0.26, 42, now);
+    this._tone(230, 0.13, 'triangle', 0.15, 68, now);
+    this._noiseAt(0.15, 0.13, now + 0.03, { type: 'highpass', freq: 1900 });
+  },
+
   // Попадание по хитину: глухой удар
   hit() {
     this._tone(190, 0.07, 'triangle', 0.11, 110);

@@ -1537,6 +1537,44 @@ class GameScene extends Phaser.Scene {
       }
       if (kind === 'orb') {
         b.setScale(1.15 + Math.sin(this.gameTime * 12) * 0.08);
+
+        // Плазма — шар с неконтактным взрывателем: рвётся при касании
+        // (прямое попадание, урон 4) или пролетая рядом с врагом
+        // (взрыв по площади: урон 1 всем в радиусе + поджог + замедление).
+        if (!b.getData('detonating')) {
+          const prox = CFG.weapon.orbProximityRadius || 36;
+          const bulletR = b.body ? b.body.halfWidth : 13;
+          let target = null;
+          let targetDist = Infinity;
+          let direct = false;
+          this.enemies.getChildren().forEach((e) => {
+            if (!e.active) return;
+            const dist = Phaser.Math.Distance.Between(b.x, b.y, e.x, e.y);
+            const eR = e.body ? e.body.halfWidth : 16;
+            const contact = bulletR + eR + 2;
+            const trigger = Math.max(prox + eR * 0.4, contact);
+            if (dist <= trigger && dist < targetDist) {
+              targetDist = dist;
+              target = e;
+              direct = dist <= contact;
+            }
+          });
+          if (target) {
+            const hx = b.x;
+            const hy = b.y;
+            b.setData('detonating', true);
+            this.deactivate(b);
+            if (direct) {
+              // Прямое попадание: тяжёлый урон цели + взрыв по площади
+              this.explodeOrb(hx, hy, target);
+              this.damageEnemy(target, b.getData('damage') || CFG.weapon.orbDamage);
+            } else {
+              // Пролёт рядом: только взрыв по площади (задевает цель осколками)
+              this.explodeOrb(hx, hy, null);
+            }
+            return;
+          }
+        }
       }
       // Шлейф из частиц в цвет типа боеприпаса (с интервалом, не каждый кадр)
       if (now >= (b.getData('trailAt') || 0)) {
@@ -2438,6 +2476,7 @@ class GameScene extends Phaser.Scene {
   }
 
   // Взрыв плазменного шара: урон и эффекты (поджог, замедление) всем рядом
+  // и яркий эффект — вспышка, шар, две ударные волны, веер искр и угли
   explodeOrb(x, y, except) {
     const radius = CFG.weapon.orbSplashRadius;
     this.enemies.getChildren().slice().forEach((e) => {
@@ -2448,18 +2487,99 @@ class GameScene extends Phaser.Scene {
       if (e !== except) this.damageEnemy(e, CFG.weapon.orbSplashDamage);
     });
 
-    const ring = this.add
-      .circle(x, y, radius * 0.45, CFG.colors.orbAmmo, 0.4)
-      .setDepth(22)
-      .setScale(0.35);
+    Sfx.plasmaBurst();
+
+    // 1. Яркое ядро вспышки
+    const core = this.add
+      .image(x, y, 'glow')
+      .setDepth(24)
+      .setTint(0xfff1c8)
+      .setAlpha(0.95)
+      .setScale(0.7)
+      .setBlendMode(Phaser.BlendModes.ADD);
     this.tweens.add({
-      targets: ring,
-      scale: 1.5,
+      targets: core,
+      scale: 2.6,
       alpha: 0,
-      duration: 260,
-      onComplete: () => ring.destroy()
+      duration: 270,
+      ease: 'Quad.easeOut',
+      onComplete: () => core.destroy()
     });
-    this.cameras.main.shake(70, 0.004);
+
+    // 2. Белый раскалённый шар в центре
+    const ball = this.add.circle(x, y, 18, 0xfff3d0, 0.95).setDepth(23).setScale(0.4);
+    this.tweens.add({
+      targets: ball,
+      scale: 2.3,
+      alpha: 0,
+      duration: 220,
+      ease: 'Quad.easeOut',
+      onComplete: () => ball.destroy()
+    });
+
+    // 3. Внешняя оранжевая ударная волна и внутренняя белая
+    const ring1 = this.add
+      .circle(x, y, radius * 0.5, 0x000000, 0)
+      .setStrokeStyle(4, CFG.colors.orbAmmo, 0.9)
+      .setDepth(22)
+      .setScale(0.3);
+    this.tweens.add({
+      targets: ring1,
+      scale: 2.0,
+      alpha: 0,
+      duration: 340,
+      ease: 'Cubic.easeOut',
+      onComplete: () => ring1.destroy()
+    });
+    const ring2 = this.add
+      .circle(x, y, radius * 0.5, 0x000000, 0)
+      .setStrokeStyle(2.5, 0xfff1c8, 0.95)
+      .setDepth(22)
+      .setScale(0.2);
+    this.tweens.add({
+      targets: ring2,
+      scale: 1.55,
+      alpha: 0,
+      duration: 240,
+      ease: 'Cubic.easeOut',
+      onComplete: () => ring2.destroy()
+    });
+
+    // 4. Быстрый веер искр
+    const burst = this.add
+      .particles(x, y, 'spark', {
+        speed: { min: 80, max: 330 },
+        angle: { min: 0, max: 360 },
+        scale: { start: 1.25, end: 0 },
+        lifespan: { min: 260, max: 540 },
+        alpha: { start: 0.95, end: 0 },
+        tint: [0xfff1c8, 0xffb066, CFG.colors.orbAmmo, 0xff4d2e],
+        blendMode: 'ADD',
+        emitting: false
+      })
+      .setDepth(24);
+    burst.explode(28);
+    this.time.delayedCall(800, () => burst.destroy());
+
+    // 5. Медленные плазменные угли (догорают, оставляя шлейф)
+    const embers = this.add
+      .particles(x, y, 'spark', {
+        speed: { min: 10, max: 70 },
+        angle: { min: 0, max: 360 },
+        scale: { start: 1.45, end: 0.2 },
+        lifespan: { min: 420, max: 780 },
+        alpha: { start: 0.55, end: 0 },
+        tint: [0xff4d2e, CFG.colors.orbAmmo, 0x8a3218],
+        blendMode: 'ADD',
+        emitting: false
+      })
+      .setDepth(21);
+    embers.explode(14);
+    this.time.delayedCall(950, () => embers.destroy());
+
+    // 6. Короткая тёплая вспышка экрана и тряска
+    this.cameras.main.flash(90, 255, 160, 90);
+    this.cameras.main.shake(90, 0.006);
   }
 
   // Множитель очков за серию убийств без потери корпуса

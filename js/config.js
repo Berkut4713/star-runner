@@ -69,6 +69,7 @@ const CFG = {
     orbSpeed: 430,
     orbRadius: 15,
     orbDamage: 4, // прямое попадание убивает полипа с одного раза
+    orbProximityRadius: 36, // неконтактный взрыватель: шар рвётся, пролетая рядом с врагом
     orbSplashRadius: 90, // радиус взрыва по площади
     orbSplashDamage: 1, // урон всем в радиусе
     orbBurnMs: 2000, // длительность поджога

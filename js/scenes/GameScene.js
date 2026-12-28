@@ -2033,6 +2033,61 @@ class GameScene extends Phaser.Scene {
     enemy.setData('bodyAmp', Phaser.Math.FloatBetween(0.02, 0.035));
   }
 
+  // --- Пружинная динамика (вариант A) -------------------------------------
+  // Пружина второго порядка: сегменты цепочек догоняют цель с инерцией
+  // и лёгким перерегулированием, поэтому движения живые, а не жёсткий синус.
+  springAngle(state, target, dt, stiffness, damping) {
+    const step = Math.min(dt, 0.05);
+    if (!state.init) {
+      state.init = true;
+      state.x = target;
+      state.v = 0;
+      return state.x;
+    }
+    const k = stiffness !== undefined ? stiffness : 150;
+    const d = damping !== undefined ? damping : 15;
+    state.v += ((target - state.x) * k - state.v * d) * step;
+    state.v = Phaser.Math.Clamp(state.v, -70, 70);
+    state.x += state.v * step;
+    return state.x;
+  }
+
+  // Толчок пружины (вздрагивание цепочки от попадания)
+  joltState(state, amp) {
+    if (!state || !state.init) return;
+    state.v += (Math.random() * 2 - 1) * amp;
+  }
+
+  // Импульс по всем пружинам врага от попадания
+  joltEnemy(e) {
+    this.joltState(e.getData('bodyRotSpring'), 4.5);
+    const kickAll = (arr, baseAmp) => {
+      if (!arr) return;
+      for (let i = 0; i < arr.length; i++) this.joltState(arr[i], baseAmp + i * 1.6);
+    };
+    kickAll(e.getData('tailSpring'), 7);
+    const limbs = e.getData('limbs');
+    if (limbs) {
+      for (let i = 0; i < limbs.length; i++) kickAll(limbs[i] && limbs[i].spring, 6);
+    }
+    const tents = e.getData('tents');
+    if (tents) {
+      for (let i = 0; i < tents.length; i++) kickAll(tents[i] && tents[i].spring, 5);
+    }
+    const wings = e.getData('wings');
+    if (wings) {
+      for (let i = 0; i < wings.length; i++) kickAll(wings[i] && wings[i].spring, 4);
+    }
+    const arms = e.getData('gladiusArms');
+    if (arms) {
+      for (let i = 0; i < arms.length; i++) kickAll(arms[i] && arms[i].spring, 4);
+    }
+    const jws = e.getData('bossJaws');
+    if (jws) {
+      for (let i = 0; i < jws.length; i++) kickAll(jws[i] && jws[i].spring, 5);
+    }
+  }
+
   // --- Умное слежение за игроком ------------------------------------------
   // Скорость игрока (сглаженная) и карта «привычек» 8x6 клеток: какие места
   // он чаще занимает. Использует Гладилус для предсказания и зон-ловушек.
@@ -2774,7 +2829,11 @@ class GameScene extends Phaser.Scene {
         if (behavior === 'dive') {
           // Плавно тянется к игроку по вертикали — заставляет маневрировать
           const target = this.player.y + Math.sin(this.enemyTime * 2 + phase) * 34;
-          e.y = Phaser.Math.Linear(e.y, Phaser.Math.Clamp(target, 40, GAME_HEIGHT - 40), 0.035);
+          e.y = Phaser.Math.Linear(
+            e.y,
+            Phaser.Math.Clamp(target, 40, GAME_HEIGHT - 40),
+            Math.min(1, dt * 2.4)
+          );
         } else if (behavior === 'zigzag') {
           // Резкий треугольный зигзаг
           const tri = (Math.asin(Math.sin(this.enemyTime * 3.6 + phase)) * 2) / Math.PI;
@@ -2952,6 +3011,12 @@ class GameScene extends Phaser.Scene {
         const f = (e.getData('tailFreq') || 5) * (behavior === 'lunge' ? 1.5 : 1);
         const amp = (e.getData('tailAmp') || 0.3) * (1 - 0.6 * flow);
         const ph2 = e.getData('tailPhase2') || 0;
+        // Пружины сегментов хвоста: кончик мягче и отстаёт сильнее
+        let sp = e.getData('tailSpring');
+        if (!sp || sp.length !== segs.length) {
+          sp = segs.map(() => ({ x: 0, v: 0, init: false }));
+          e.setData('tailSpring', sp);
+        }
         // Крепление хвоста поворачивается вместе с корпусом
         const tox = e.getData('tailOx') || 20;
         const toy = e.getData('tailOy') || 3;
@@ -2959,18 +3024,26 @@ class GameScene extends Phaser.Scene {
         let px = e.x + tox * Math.cos(trot) - toy * Math.sin(trot);
         let py = e.y + tox * Math.sin(trot) + toy * Math.cos(trot);
         // При ускорении хвост вытягивается назад почти в струну
-        let ang = (e.getData('tailBase') || 0.3) - 0.28 * flow +
+        let targetAng = (e.getData('tailBase') || 0.3) - 0.28 * flow +
           Math.sin(this.enemyTime * f * 0.45 + ph2) * 0.15;
         for (let i = 0; i < segs.length; i++) {
           const seg = segs[i];
           if (!seg.active) continue;
+          const ang = this.springAngle(
+            sp[i],
+            targetAng,
+            dt,
+            Math.max(45, 160 - i * 26),
+            Math.max(7, 16 - i * 1.7)
+          );
           seg.setPosition(px, py);
           seg.setRotation(ang);
           const len = seg.displayWidth * (i === segs.length - 1 ? 0.68 : 0.82);
           px += Math.cos(ang) * len;
           py += Math.sin(ang) * len;
           // Волна добегает до кончика с задержкой — на конце хлестче
-          ang += Math.sin(this.enemyTime * f + ph2 - (i + 1) * 0.85) * amp * (1.05 - i * 0.04);
+          targetAng += Math.sin(this.enemyTime * f + ph2 - (i + 1) * 0.85) *
+            amp * (1.05 - i * 0.04);
         }
       }
 
@@ -2983,9 +3056,12 @@ class GameScene extends Phaser.Scene {
           if (!chain || !chain.length || !chain[0].active) continue;
           const lrot = e.rotation || 0;
 
+          if (!limb.spring || limb.spring.length !== chain.length) {
+            limb.spring = chain.map(() => ({ x: 0, v: 0, init: false }));
+          }
           // Взмах всей конечности
           const swipe = 0.75 + 0.35 * Math.sin(this.enemyTime * 1.15 + limb.phase);
-          let ang = limb.base + lrot + 0.55 * flow +
+          let targetAng = limb.base + lrot + 0.55 * flow +
             Math.sin(this.enemyTime * limb.freq + limb.phase) *
             limb.amp * (1 - 0.6 * flow) * swipe;
 
@@ -3006,28 +3082,47 @@ class GameScene extends Phaser.Scene {
                 0.35 * (1 - 0.5 * flow)
               : 0;
 
+            const ang = this.springAngle(
+              limb.spring[si],
+              targetAng + wrist,
+              dt,
+              Math.max(60, (limb.main ? 190 : 170) - si * 22),
+              16
+            );
             seg.setPosition(px, py);
-            seg.setRotation(ang + wrist);
+            seg.setRotation(ang);
             const len = seg.displayWidth * (isClaw ? 0.55 : 0.8);
-            px += Math.cos(ang + wrist) * len;
-            py += Math.sin(ang + wrist) * len;
+            px += Math.cos(ang) * len;
+            py += Math.sin(ang) * len;
 
             // Изгиб в суставе: свой ритм, при ускорении конечность поджимается
             const bend = limb.elbow *
               (0.5 + 0.5 * Math.sin(this.enemyTime * limb.freq * 1.3 +
                 limb.elbowPhase - si * 0.55)) +
               0.08 * flow;
-            ang += bend * (1 - 0.08 * si) * 0.55 * (limb.bendSign || 1);
+            targetAng += bend * (1 - 0.08 * si) * 0.55 * (limb.bendSign || 1);
           }
         }
       }
 
-      // Корпус: живое покачивание + наклон вперёд при ускорении
+      // Корпус: живое покачивание, крен по вертикальной скорости и
+      // пружинный доворот — силуэт наклоняется в сторону движения
       const bf = e.getData('bodyFreq') || 2.6;
       const ba = e.getData('bodyAmp') || 0.05;
-      e.rotation = Math.sin(this.enemyTime * bf + phase) * ba +
+      const dtSafe = Math.max(dt, 0.001);
+      const prevY = e.getData('prevY');
+      const vyNow = prevY !== undefined ? (e.y - prevY) / dtSafe : 0;
+      e.setData('prevY', e.y);
+      const bank = Phaser.Math.Clamp(-vyNow * 0.0011, -0.34, 0.34);
+      const rotTarget = Math.sin(this.enemyTime * bf + phase) * ba +
         Math.sin(this.enemyTime * bf * 0.41 + phase * 1.6) * ba * 0.5 +
-        0.07 * flow;
+        0.07 * flow + bank;
+      let rotSpring = e.getData('bodyRotSpring');
+      if (!rotSpring) {
+        rotSpring = { x: 0, v: 0, init: false };
+        e.setData('bodyRotSpring', rotSpring);
+      }
+      e.rotation = this.springAngle(rotSpring, rotTarget, dt, 120, 13);
 
       // Щупальца сидячих тварей: цепочки качаются, как водоросли
       const tents = e.getData('tents');
@@ -3039,19 +3134,29 @@ class GameScene extends Phaser.Scene {
           const tn = tents[ti];
           const chain = tn.segs;
           if (!chain || !chain.length || !chain[0].active) continue;
-          let ang = tn.base + trot +
+          if (!tn.spring || tn.spring.length !== chain.length) {
+            tn.spring = chain.map(() => ({ x: 0, v: 0, init: false }));
+          }
+          let targetAng = tn.base + trot +
             Math.sin(this.enemyTime * tn.freq + tn.phase) * tn.amp;
           let px = e.x + tn.ox * cosB - tn.oy * sinB;
           let py = e.y + tn.ox * sinB + tn.oy * cosB;
           for (let i = 0; i < chain.length; i++) {
             const seg = chain[i];
             if (!seg.active) continue;
+            const ang = this.springAngle(
+              tn.spring[i],
+              targetAng,
+              dt,
+              Math.max(50, 150 - i * 22),
+              Math.max(8, 16 - i * 1.6)
+            );
             seg.setPosition(px, py);
             seg.setRotation(ang);
             const len = seg.displayWidth * (i === chain.length - 1 ? 0.74 : 0.86);
             px += Math.cos(ang) * len;
             py += Math.sin(ang) * len;
-            ang += Math.sin(this.enemyTime * tn.freq + tn.phase - (i + 1) * 0.85) *
+            targetAng += Math.sin(this.enemyTime * tn.freq + tn.phase - (i + 1) * 0.85) *
               tn.amp * (1 - i * 0.1);
           }
         }
@@ -3107,20 +3212,30 @@ class GameScene extends Phaser.Scene {
           const wing = wings[wi];
           const chain = wing.segs;
           if (!chain || !chain.length || !chain[0].active) continue;
-          let ang = wing.base + wrot - sweep * wing.dir +
+          if (!wing.spring || wing.spring.length !== chain.length) {
+            wing.spring = chain.map(() => ({ x: 0, v: 0, init: false }));
+          }
+          let targetAng = wing.base + wrot - sweep * wing.dir +
             wing.dir * Math.sin(this.enemyTime * wing.flapFreq + wing.phase) * wing.flapAmp;
           let px = e.x + wing.ox * wcos - wing.oy * wsin;
           let py = e.y + wing.ox * wsin + wing.oy * wcos;
           for (let si = 0; si < chain.length; si++) {
             const seg = chain[si];
             if (!seg.active) continue;
+            const ang = this.springAngle(
+              wing.spring[si],
+              targetAng,
+              dt,
+              Math.max(70, 190 - si * 24),
+              15
+            );
             seg.setPosition(px, py);
             seg.setRotation(ang);
             const len = seg.displayWidth * 0.78;
             px += Math.cos(ang) * len;
             py += Math.sin(ang) * len;
             // Локтевой сустав каждого сегмента гнётся со сдвигом фазы
-            ang += wing.dir * Math.sin(
+            targetAng += wing.dir * Math.sin(
               this.enemyTime * wing.waveFreq + wing.phase - (si + 1) * 0.9
             ) * wing.waveAmp;
           }
@@ -3143,19 +3258,29 @@ class GameScene extends Phaser.Scene {
           const jaw = bossJaws[ji];
           const chain = jaw.segs;
           if (!chain || !chain.length || !chain[0].active) continue;
-          let ang = jaw.base + jrot + jaw.dir * open;
+          if (!jaw.spring || jaw.spring.length !== chain.length) {
+            jaw.spring = chain.map(() => ({ x: 0, v: 0, init: false }));
+          }
+          let targetAng = jaw.base + jrot + jaw.dir * open;
           let px = e.x + jaw.ox * jcos - jaw.oy * jsin;
           let py = e.y + jaw.ox * jsin + jaw.oy * jcos;
           for (let si = 0; si < chain.length; si++) {
             const seg = chain[si];
             if (!seg.active) continue;
+            const ang = this.springAngle(
+              jaw.spring[si],
+              targetAng,
+              dt,
+              Math.max(90, 250 - si * 30),
+              18
+            );
             seg.setPosition(px, py);
             seg.setRotation(ang);
             const len = seg.displayWidth * 0.8;
             px += Math.cos(ang) * len;
             py += Math.sin(ang) * len;
             // Второй сегмент жвалы поджимается сильнее при раскрытии
-            ang += jaw.dir * open * 0.55;
+            targetAng += jaw.dir * open * 0.55;
           }
         }
       }
@@ -3171,7 +3296,10 @@ class GameScene extends Phaser.Scene {
           const arm = gArms[ai];
           const chain = arm.segs;
           if (!chain || !chain.length || !chain[0].active) continue;
-          let ang = arm.base + arot +
+          if (!arm.spring || arm.spring.length !== chain.length) {
+            arm.spring = chain.map(() => ({ x: 0, v: 0, init: false }));
+          }
+          let targetAng = arm.base + arot +
             Math.sin(this.enemyTime * arm.freq + arm.phase) * arm.amp * (1 - 0.35 * swing) +
             arm.swingDir * swing * (arm.main ? 0.85 : 0.4);
           let px = e.x + arm.ox * acos - arm.oy * asin;
@@ -3179,13 +3307,20 @@ class GameScene extends Phaser.Scene {
           for (let si = 0; si < chain.length; si++) {
             const seg = chain[si];
             if (!seg.active) continue;
+            const ang = this.springAngle(
+              arm.spring[si],
+              targetAng,
+              dt,
+              Math.max(60, (arm.main ? 150 : 130) - si * 14),
+              14
+            );
             seg.setPosition(px, py);
             seg.setRotation(ang);
             const len = seg.displayWidth * 0.82;
             px += Math.cos(ang) * len;
             py += Math.sin(ang) * len;
             // Сустав гнётся по своей волне; на взмахе рука выпрямляется
-            ang += arm.swingDir * swing * 0.3 +
+            targetAng += arm.swingDir * swing * 0.3 +
               Math.sin(this.enemyTime * arm.elbowFreq + arm.phase - si * 0.7) *
               arm.elbowAmp * (1 - 0.4 * swing);
           }
@@ -4055,8 +4190,11 @@ class GameScene extends Phaser.Scene {
       this.refreshStatusTint(enemy);
     });
 
-    // Живой воин распахивает пасть от попадания
-    if (hp > 0) enemy.setData('jawSnarl', 0.4);
+    // Живой воин распахивает пасть и вздрагивает от попадания
+    if (hp > 0) {
+      enemy.setData('jawSnarl', 0.4);
+      this.joltEnemy(enemy);
+    }
 
     if (hp <= 0) this.killEnemy(enemy);
   }

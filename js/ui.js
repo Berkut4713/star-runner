@@ -43,6 +43,9 @@ const Art = {
 
     // Пост-эффекты экрана: скан-линии и виньетка
     this._createScreenFx(scene);
+
+    // Объёмное затенение спрайтов врагов и боссов (свет сверху-слева)
+    this._applyVolumeShading(scene);
   },
 
   // --- Корабль игрока: десантный истребитель колониальной пехоты, нос вправо ---
@@ -980,6 +983,68 @@ const Art = {
   _canvasTexture(scene, key, w, h) {
     const tex = scene.textures.createCanvas(key, w, h);
     return { tex: tex, ctx: tex.getContext() };
+  },
+
+  // --- Объёмное затенение текстур врагов и боссов -------------------------
+  // Проход по готовым canvas-текстурам: поверх только непрозрачных пикселей
+  // (source-atop) накладывается направленный свет — тёплый блик сверху-слева
+  // и глубокая тень снизу-справа. Даёт объём без перерисовки каждой детали
+  // и работает для всех палитр сразу. Не трогает частицы, свечения и пули.
+  _applyVolumeShading(scene) {
+    const prefixes = ['drone', 'polyp-', 'boss-', 'gladius-'];
+    const keys = scene.textures.getTextureKeys();
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      let strength = 0;
+      for (let p = 0; p < prefixes.length; p++) {
+        if (key.indexOf(prefixes[p]) === 0) {
+          strength = 1;
+          break;
+        }
+      }
+      if (!strength && key === 'ship') strength = 0.55;
+      if (!strength) continue;
+      const tex = scene.textures.get(key);
+      const img = tex && tex.getSourceImage ? tex.getSourceImage() : null;
+      if (!img || !img.getContext) continue;
+      const ctx = img.getContext('2d');
+      const w = img.width;
+      const h = img.height;
+      ctx.save();
+      // Текстуры рисовались с масштабом texScale — работаем в пикселях канвы
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'source-atop';
+
+      // Основной градиент объёма: свет сверху-слева, тень снизу-справа
+      const g = ctx.createLinearGradient(0, 0, w * 0.85, h);
+      g.addColorStop(0, 'rgba(255,246,214,' + (0.24 * strength).toFixed(3) + ')');
+      g.addColorStop(0.32, 'rgba(255,246,214,' + (0.08 * strength).toFixed(3) + ')');
+      g.addColorStop(0.55, 'rgba(0,0,0,0)');
+      g.addColorStop(0.78, 'rgba(0,3,8,' + (0.14 * strength).toFixed(3) + ')');
+      g.addColorStop(1, 'rgba(0,3,8,' + (0.42 * strength).toFixed(3) + ')');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+
+      // Верхний контровой блик (объёмная кромка сверху)
+      const top = ctx.createLinearGradient(0, 0, 0, h * 0.55);
+      top.addColorStop(0, 'rgba(255,252,232,' + (0.20 * strength).toFixed(3) + ')');
+      top.addColorStop(0.5, 'rgba(255,252,232,' + (0.05 * strength).toFixed(3) + ')');
+      top.addColorStop(1, 'rgba(255,252,232,0)');
+      ctx.fillStyle = top;
+      ctx.fillRect(0, 0, w, h);
+
+      // Глубокая тень в правом нижнем углу (уход в темноту)
+      const dark = ctx.createLinearGradient(w, h, w * 0.35, h * 0.35);
+      dark.addColorStop(0, 'rgba(0,4,10,' + (0.32 * strength).toFixed(3) + ')');
+      dark.addColorStop(0.55, 'rgba(0,4,10,' + (0.09 * strength).toFixed(3) + ')');
+      dark.addColorStop(1, 'rgba(0,4,10,0)');
+      ctx.fillStyle = dark;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.restore();
+      if (tex.refresh) tex.refresh();
+    }
   },
 
   // Переводит число 0xRRGGBB в строку rgb()

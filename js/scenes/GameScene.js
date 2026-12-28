@@ -21,6 +21,7 @@ class GameScene extends Phaser.Scene {
     this.bossRef = null; // живой босс сектора (для верхней полосы HP)
     this.bossHistory = []; // последние два типа боссов — без повторов подряд и через один
     this.gladiusLastPlan = null; // прошлая программа фаз Гладилуса
+    this.nextOrbSide = 1; // сторона обхода кислотного шарика (чередуется)
     // Слежение за игроком для умных врагов: скорость и карта привычек (8x6)
     this.playerVx = 0;
     this.playerVy = 0;
@@ -2873,10 +2874,20 @@ class GameScene extends Phaser.Scene {
 
   spawnBossAcidOrb(boss) {
     const cfg = CFG.bossAcidOrb;
-    const ang = Math.atan2(this.player.y - boss.y, this.player.x - boss.x);
+    const toPlayerAng = Math.atan2(this.player.y - boss.y, this.player.x - boss.x);
+    // Сторона обхода: чередуем (1 — вверх по дуге, -1 — вниз),
+    // но не уводим шарик за край экрана
+    let side = this.nextOrbSide || 1;
+    this.nextOrbSide = -side;
+    if (boss.y < 130) side = -1;
+    else if (boss.y > GAME_HEIGHT - 130) side = 1;
+    if (this.player.y < 110 && side > 0) side = -1;
+    else if (this.player.y > GAME_HEIGHT - 110 && side < 0) side = 1;
+    // Старт вбок от линии огня: шарик уходит сбоку, а не летит прямо в игрока
+    const launchAng = toPlayerAng + side * cfg.launchAngle;
     const muzzle = boss.getData('muzzle') || 22;
-    const sx = boss.x + Math.cos(ang) * muzzle;
-    const sy = boss.y + Math.sin(ang) * muzzle;
+    const sx = boss.x + Math.cos(launchAng) * muzzle * 0.8;
+    const sy = boss.y + Math.sin(launchAng) * muzzle * 0.8;
     const orb = this.enemies.create(sx, sy, 'acid-orb');
     if (!orb) return null;
     const sc = (CFG.art.alienScale * cfg.sizeFactor) / this.texScale;
@@ -2892,13 +2903,17 @@ class GameScene extends Phaser.Scene {
     orb.setData('miniBoss', false);
     orb.setData('sizeFactor', cfg.sizeFactor);
     orb.setData('phase', Math.random() * Math.PI * 2);
-    orb.setData('orbAngle', ang);
+    orb.setData('orbAngle', Phaser.Math.Angle.Wrap(launchAng));
+    orb.setData('orbStage', 'flank');
+    orb.setData('orbSide', side);
+    orb.setData('orbOriginX', sx);
+    orb.setData('orbOriginY', sy);
     orb.setData('expireAt', this.gameTime + cfg.lifeSec);
     orb.setData('baseScale', sc);
     orb.setData('trailAt', 0);
     orb.setData('behavior', 'orb');
-    orb.setVelocity(Math.cos(ang) * cfg.speed, Math.sin(ang) * cfg.speed);
-    orb.setRotation(ang);
+    orb.setVelocity(Math.cos(launchAng) * cfg.speed, Math.sin(launchAng) * cfg.speed);
+    orb.setRotation(launchAng);
     // Свечение вокруг шарика
     const glow = this.add
       .image(sx, sy, 'glow')
@@ -2919,11 +2934,56 @@ class GameScene extends Phaser.Scene {
   updateAcidOrb(e, dt, phase) {
     const cfg = CFG.bossAcidOrb;
     const slow = this.slowMul();
-    // Медленный доворот к игроку с ограниченной скоростью поворота
+    const px = this.player.x;
+    const py = this.player.y;
     const cur = e.getData('orbAngle') || 0;
-    const desired = Math.atan2(this.player.y - e.y, this.player.x - e.x);
-    const turn = Math.max(0.005, cfg.turnRate * dt);
-    const next = Phaser.Math.Angle.RotateTo(cur, desired, turn);
+    let stage = e.getData('orbStage') || 'flank';
+    let targetX = px;
+    let targetY = py;
+    let turnRate = cfg.turnRate;
+
+    if (stage === 'flank') {
+      // Этап обхода: летим к точке в стороне от линии огня, на дуге
+      const sx = e.getData('orbOriginX') || e.x;
+      const sy = e.getData('orbOriginY') || e.y;
+      let ax = px - sx;
+      let ay = py - sy;
+      const ad = Math.hypot(ax, ay) || 1;
+      ax /= ad;
+      ay /= ad;
+      const side = e.getData('orbSide') || 1;
+      const nx = -ay * side;
+      const ny = ax * side;
+      const arc = Math.min(cfg.arcMax, ad * cfg.arcFraction);
+      // Точка обхода: впереди середины пути, отведённая вбок по дуге
+      targetX = sx + ax * ad * 0.58 + nx * arc;
+      targetY = sy + ay * ad * 0.58 + ny * arc;
+      turnRate = cfg.turnRate * cfg.flankTurnMul;
+      // Прошли точку обхода или уже близко к игроку — переходим к наведению
+      const wdx = e.x - targetX;
+      const wdy = e.y - targetY;
+      const pdx = px - targetX;
+      const pdy = py - targetY;
+      const passed = wdx * pdx + wdy * pdy > 0;
+      const distPlayer = Phaser.Math.Distance.Between(e.x, e.y, px, py);
+      if (passed || distPlayer < cfg.switchDist) {
+        stage = 'homing';
+        e.setData('orbStage', 'homing');
+        targetX = px;
+        targetY = py;
+        turnRate = cfg.turnRate * cfg.homingTurnMul;
+      }
+    } else {
+      // Этап наведения: идём на игрока по дуге, вблизи доворачиваем резче
+      const dist = Phaser.Math.Distance.Between(e.x, e.y, px, py);
+      turnRate = dist < cfg.closeDist
+        ? cfg.closeTurnRate
+        : cfg.turnRate * cfg.homingTurnMul;
+    }
+
+    const desired = Math.atan2(targetY - e.y, targetX - e.x);
+    const step = Math.max(0.003, turnRate * dt);
+    const next = Phaser.Math.Angle.Wrap(Phaser.Math.Angle.RotateTo(cur, desired, step));
     e.setData('orbAngle', next);
     const sp = cfg.speed * slow;
     e.body.velocity.set(Math.cos(next) * sp, Math.sin(next) * sp);

@@ -173,6 +173,17 @@ class GameScene extends Phaser.Scene {
       emitting: false
     }).setDepth(19);
 
+    // Шлейф кислотного шарика, который выпускают боссы
+    this.acidOrbEmitter = this.add.particles(0, 0, 'acid', {
+      lifespan: { min: 260, max: 480 },
+      speed: { min: 4, max: 24 },
+      angle: { min: 0, max: 360 },
+      gravityY: 30,
+      scale: { start: 0.65, end: 0.15 },
+      alpha: { start: 0.75, end: 0 },
+      emitting: false
+    }).setDepth(18.5);
+
     // Лазерный луч: графика рисуется каждый кадр при стрельбе, искры — в точках попадания
     this.laserBeam = this.add.graphics().setDepth(19);
     this.laserSparks = this.add.particles(0, 0, 'spark', {
@@ -1264,6 +1275,8 @@ class GameScene extends Phaser.Scene {
       const firstKind = type === 'ray' ? 'burst' : type === 'hive' ? 'rain' : 'fan';
       boss.setData('nextShotKind', firstKind);
       boss.setData('bossShotIndex', 0);
+      // Первый кислотный шарик — через несколько секунд после появления
+      boss.setData('nextOrbAt', this.gameTime + CFG.bossAcidOrb.firstDelaySec);
       if (type === 'ray') {
         boss.setData('rayState', 'enter');
         boss.setData('burstLeft', 0);
@@ -2842,6 +2855,102 @@ class GameScene extends Phaser.Scene {
     }
   }
 
+  // --- Кислотный шарик босса --------------------------------------------
+  // Раз в ~10 секунд босс выпускает медленный самонаводящийся шарик.
+  // Его можно сбить выстрелами (3 HP), тогда он лопается без вреда игроку.
+  updateBossOrbTimer(e) {
+    const cfg = CFG.bossAcidOrb;
+    if (!cfg) return;
+    let next = e.getData('nextOrbAt');
+    if (next === undefined || next === null) {
+      e.setData('nextOrbAt', this.gameTime + cfg.firstDelaySec);
+      return;
+    }
+    if (this.gameTime < next) return;
+    e.setData('nextOrbAt', this.gameTime + cfg.cooldownSec);
+    this.spawnBossAcidOrb(e);
+  }
+
+  spawnBossAcidOrb(boss) {
+    const cfg = CFG.bossAcidOrb;
+    const ang = Math.atan2(this.player.y - boss.y, this.player.x - boss.x);
+    const muzzle = boss.getData('muzzle') || 22;
+    const sx = boss.x + Math.cos(ang) * muzzle;
+    const sy = boss.y + Math.sin(ang) * muzzle;
+    const orb = this.enemies.create(sx, sy, 'acid-orb');
+    if (!orb) return null;
+    const sc = (CFG.art.alienScale * cfg.sizeFactor) / this.texScale;
+    orb.setDepth(19).setScale(sc);
+    orb.body.setAllowGravity(false);
+    const r = (cfg.radius * cfg.sizeFactor) / sc;
+    orb.setCircle(r, (24 * this.texScale) / 2 - r, (24 * this.texScale) / 2 - r);
+    orb.setData('type', 'acid-orb');
+    orb.setData('hp', cfg.hp);
+    orb.setData('maxHp', cfg.hp);
+    orb.setData('points', cfg.points);
+    orb.setData('ramDamage', cfg.damage);
+    orb.setData('miniBoss', false);
+    orb.setData('sizeFactor', cfg.sizeFactor);
+    orb.setData('phase', Math.random() * Math.PI * 2);
+    orb.setData('orbAngle', ang);
+    orb.setData('expireAt', this.gameTime + cfg.lifeSec);
+    orb.setData('baseScale', sc);
+    orb.setData('trailAt', 0);
+    orb.setData('behavior', 'orb');
+    orb.setVelocity(Math.cos(ang) * cfg.speed, Math.sin(ang) * cfg.speed);
+    orb.setRotation(ang);
+    // Свечение вокруг шарика
+    const glow = this.add
+      .image(sx, sy, 'glow')
+      .setDepth(18)
+      .setTint(0x9bff4d)
+      .setAlpha(0.55)
+      .setScale(0.9)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    orb.setData('glow', glow);
+    // Всплеск при появлении
+    if (this.acidOrbEmitter) {
+      this.acidOrbEmitter.emitParticleAt(sx, sy, cfg.spawnBurst || 8);
+    }
+    Sfx.enemyShoot();
+    return orb;
+  }
+
+  updateAcidOrb(e, dt, phase) {
+    const cfg = CFG.bossAcidOrb;
+    const slow = this.slowMul();
+    // Медленный доворот к игроку с ограниченной скоростью поворота
+    const cur = e.getData('orbAngle') || 0;
+    const desired = Math.atan2(this.player.y - e.y, this.player.x - e.x);
+    const turn = Math.max(0.005, cfg.turnRate * dt);
+    const next = Phaser.Math.Angle.RotateTo(cur, desired, turn);
+    e.setData('orbAngle', next);
+    const sp = cfg.speed * slow;
+    e.body.velocity.set(Math.cos(next) * sp, Math.sin(next) * sp);
+    e.setRotation(next);
+    // Пульсация размера и свечения
+    const baseSc = e.getData('baseScale') || e.scaleX;
+    const pulse = 1 + 0.08 * Math.sin(this.enemyTime * 7 + phase);
+    e.setScale(baseSc * pulse);
+    const glow = e.getData('glow');
+    if (glow && glow.active) {
+      glow.setPosition(e.x, e.y);
+      glow.setAlpha(0.45 + 0.2 * Math.sin(this.enemyTime * 9 + phase));
+      glow.setScale(0.82 + 0.14 * pulse);
+    }
+    // Шлейф кислотных брызг
+    if (this.acidOrbEmitter && this.enemyTime >= (e.getData('trailAt') || 0)) {
+      e.setData('trailAt', this.enemyTime + 0.11);
+      this.acidOrbEmitter.emitParticleAt(e.x, e.y, 1);
+    }
+    // Срок жизни вышел — шарик растворяется без вреда
+    if (this.gameTime >= (e.getData('expireAt') || 0)) {
+      this.spawnAcidSplash(e.x, e.y, 6);
+      this.destroyEnemyVisuals(e);
+      e.destroy();
+    }
+  }
+
   spawnPickup() {
     // Веса: щит, скорострельность и замедление чаще, новое оружие реже
     const weights = [
@@ -3006,8 +3115,17 @@ class GameScene extends Phaser.Scene {
       const behavior = e.getData('behavior') || 'weave';
       const baseVx = e.getData('baseVx');
 
+      // Кислотный шарик босса: живёт по своим правилам (медленное наведение)
+      if (type === 'acid-orb') {
+        this.updateAcidOrb(e, dt, phase);
+        return;
+      }
+
       // Босс сектора: переход в ярость при HP <= половины (для всех типов)
-      if (e.getData('miniBoss')) this.updateBossRage(e);
+      if (e.getData('miniBoss')) {
+        this.updateBossRage(e);
+        this.updateBossOrbTimer(e);
+      }
 
       // Каждая тварь двигается по-своему
       if (type === 'drone') {
@@ -4627,6 +4745,14 @@ class GameScene extends Phaser.Scene {
         });
       }
       if (this.bossRef === enemy) this.bossRef = null;
+      // Кислотные шарики босса при его гибели тоже лопаются
+      this.enemies.getChildren().slice().forEach((o) => {
+        if (o.active && o.getData('type') === 'acid-orb') {
+          this.spawnAcidSplash(o.x, o.y, 8);
+          this.destroyEnemyVisuals(o);
+          o.destroy();
+        }
+      });
     }
 
     const deathCol = type === 'polyp'
@@ -4638,6 +4764,15 @@ class GameScene extends Phaser.Scene {
             ? 0xffd27a
             : 0x8aff3a)
       : 0x9bff4d;
+    if (type === 'acid-orb') {
+      // Шарик лопается компактно, без брызг на весь визор
+      this.spawnExplosion(enemy.x, enemy.y, 0x9bff4d, 8);
+      this.spawnAcidSplash(enemy.x, enemy.y, 10);
+      Sfx.hit();
+      this.destroyEnemyVisuals(enemy);
+      enemy.destroy();
+      return;
+    }
     this.spawnExplosion(enemy.x, enemy.y, deathCol, type === 'polyp' ? 18 : 10);
     this.spawnAcidSplash(enemy.x, enemy.y, type === 'polyp' ? 22 : 12);
     this.spawnScreenSplatter(enemy.x, enemy.y, type === 'polyp' ? 3 : 1);

@@ -301,6 +301,85 @@ Object.assign(Art, {
     this._drawBossRay(scene);
     this._drawBossHive(scene);
     this._createGladius(scene);
+    this._drawAcidOrb(scene);
+  },
+
+  // --- Кислотный шарик босса (24x24): полупрозрачный светящийся пузырь ----
+  _drawAcidOrb(scene) {
+    const S = CFG.art.texScale;
+    const W = 24;
+    const H = 24;
+    const { tex, ctx } = this._canvasTexture(scene, 'acid-orb', W * S, H * S);
+    ctx.scale(S, S);
+    const cx = W / 2;
+    const cy = H / 2;
+
+    // Бугристый контур пузыря: радиус с лёгкой волной
+    ctx.beginPath();
+    for (let i = 0; i <= 32; i++) {
+      const a = (i / 32) * Math.PI * 2;
+      const rr = 10.4 + Math.sin(a * 5 + 0.8) * 0.7 + Math.sin(a * 3) * 0.4;
+      const x = cx + Math.cos(a) * rr;
+      const y = cy + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    const mg = ctx.createLinearGradient(0, 2, 0, 22);
+    mg.addColorStop(0, 'rgba(150,220,90,0.5)');
+    mg.addColorStop(0.5, 'rgba(72,130,40,0.55)');
+    mg.addColorStop(1, 'rgba(20,42,14,0.72)');
+    ctx.fillStyle = mg;
+    ctx.fill();
+
+    // Внутреннее кислотное ядро
+    const core = ctx.createRadialGradient(cx - 1.5, cy - 1.8, 0, cx, cy, 10);
+    core.addColorStop(0, 'rgba(248,255,208,0.98)');
+    core.addColorStop(0.35, 'rgba(196,255,104,0.9)');
+    core.addColorStop(0.7, 'rgba(120,210,58,0.55)');
+    core.addColorStop(1, 'rgba(50,110,24,0.1)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 8.6, 8.0, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Зародыш-сгусток внутри
+    ctx.fillStyle = 'rgba(36,70,18,0.55)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 1.2, cy + 1.0, 3.4, 2.8, 0.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(cx - 2.4, cy + 2.2, 1.6, 1.2, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Пузырьки-вкрапления
+    ctx.fillStyle = 'rgba(240,255,196,0.65)';
+    [[cx - 4.4, cy + 0.4, 1.1], [cx + 3.8, cy - 4.2, 0.9], [cx + 4.6, cy + 3.2, 0.7]].forEach((b) => {
+      ctx.beginPath();
+      ctx.arc(b[0], b[1], b[2], 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Влажный блик сверху-слева
+    ctx.fillStyle = 'rgba(255,255,244,0.8)';
+    ctx.beginPath();
+    ctx.ellipse(cx - 4.2, cy - 4.6, 2.7, 1.7, -0.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Мембрана-ободок
+    ctx.strokeStyle = 'rgba(9,16,7,0.85)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Мелкие капельки, тянущиеся снизу
+    ctx.fillStyle = 'rgba(150,240,80,0.7)';
+    [[cx - 6.2, cy + 7.6, 1.0], [cx + 5.4, cy + 8.0, 0.8], [cx - 0.4, cy + 9.8, 0.9]].forEach((d) => {
+      ctx.beginPath();
+      ctx.arc(d[0], d[1], d[2], 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    tex.refresh();
   },
 
   // --- Страж-полип: крупное тело-анемон с короной и щупальцами -----------

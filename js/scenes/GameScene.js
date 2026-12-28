@@ -28,6 +28,7 @@ class GameScene extends Phaser.Scene {
     this.playerPrevY = 0;
     this.playerHabits = new Array(48).fill(0);
     this.playerHabitAt = 0;
+    this.lastPlayerShotAt = 0; // время (time.now) последнего выстрела игрока
     // Анимация полоски корпуса: розовый хвост урона и рост лечения (мс времени старта, 0 — не идёт)
     this.hpGhostStart = 0;
     this.hpGhostFrom = 0;
@@ -989,6 +990,15 @@ class GameScene extends Phaser.Scene {
       const hy = oy + aim.y * proj;
       hitPoints.push({ x: hx, y: hy });
       hitAny = true;
+      // «Зеркало луча» Гладилуса: лазер не наносит урон и не поджигает
+      if ((e.getData('bossType') || '') === 'gladius' &&
+          this.gameTime < (e.getData('laserShieldUntil') || 0)) {
+        if (doTick) {
+          if (this.laserSparks) this.laserSparks.emitParticleAt(hx, hy, 5);
+          this.showGladiusBlock(e, 0xc060ff);
+        }
+        return;
+      }
       // Поджигаем врага: горит ещё полсекунды после попадания луча
       e.setData('laserBurnUntil', this.time.now + 500);
       if (!doTick) return;
@@ -1098,6 +1108,7 @@ class GameScene extends Phaser.Scene {
     else if (this.weapon === 'orb') cooldown = CFG.weapon.orbCooldown / 1000;
     if (now - this.lastShot < cooldown) return;
     this.lastShot = now;
+    this.lastPlayerShotAt = this.time.now;
 
     const aim = this.controls.getAimVector(this.player.x, this.player.y);
     const baseAngle = Math.atan2(aim.y, aim.x);
@@ -1870,7 +1881,7 @@ class GameScene extends Phaser.Scene {
   // модулей атак (порядок случайный, первая фаза не повторяет прошлую встречу).
   setupGladiusBoss(enemy) {
     const sb = CFG.superboss;
-    const pool = ['blades', 'rain', 'rush', 'spores', 'summon'];
+    const pool = ['blades', 'rain', 'rush', 'spores', 'summon', 'double', 'ring'];
     let plan = null;
     for (let attempt = 0; attempt < 16; attempt++) {
       const shuffled = Phaser.Math.RND.shuffle(pool.slice());
@@ -2108,7 +2119,9 @@ class GameScene extends Phaser.Scene {
     const sb = CFG.superboss;
     const phase = e.getData('phaseIndex') || 0;
     const pp = this.predictPlayerPos(sb.leadSec + phase * 0.03);
-    const baseAng = Math.atan2(pp.y - e.y, pp.x - e.x);
+    const bias = this.playerSideBias();
+    const aimY = Phaser.Math.Clamp(pp.y + bias * sb.biasAimOffset, 40, GAME_HEIGHT - 40);
+    const baseAng = Math.atan2(aimY - e.y, pp.x - e.x);
     const count = sb.bladesCount + phase * sb.bladesPerPhase;
     const spread = sb.bladesFan * (1 + phase * 0.08);
     const angles = [];
@@ -2145,6 +2158,7 @@ class GameScene extends Phaser.Scene {
     e.setData('invulnUntil', this.time.now + sb.phaseInvulnSec * 1000);
     e.setData('jawSnarl', 0.8);
     e.setData('attackAnim', 1);
+    e.setData('followupAt', 0);
     this.clearTelegraph(e);
     this.showFloatingText(e.x, e.y - 88, 'ФАЗА ' + (phase + 1) + ' - ' + pname, '#ffd27a');
     this.cameras.main.shake(260, 0.012);
@@ -2170,11 +2184,26 @@ class GameScene extends Phaser.Scene {
     if (wantPhase > curPhase && hp > 0) {
       this.onGladiusPhaseChange(e, wantPhase);
     }
+    this.updateGladiusCounter(e, dt);
     const phaseIdx = e.getData('phaseIndex') || 0;
     const holdX = GAME_WIDTH - cfg.holdXOffset;
     const state = e.getData('gladiusState') || 'enter';
     const attackAnim = Math.max(0, (e.getData('attackAnim') || 0) - dt * 1.9);
     e.setData('attackAnim', attackAnim);
+
+    // Второй залп модуля «Двойной залп»: ловит тех, кто продолжает двигаться
+    const followupAt = e.getData('followupAt') || 0;
+    if (followupAt && this.gameTime >= followupAt && state !== 'rush') {
+      e.setData('followupAt', 0);
+      const fphase = e.getData('followupPhase') || 0;
+      const fplan = this.gladiusDoublePlan(
+        e,
+        cfg.leadSec + cfg.doubleSecondLead,
+        cfg.doubleCount + Math.floor(fphase / 2)
+      );
+      e.setData('attackAnim', 1);
+      this.fireEnemyAngles(e, fplan.angles, fplan.baseAng);
+    }
 
     // Рывок «Клинок-вихрь»: проход через экран к предсказанной высоте игрока
     if (state === 'rush') {
@@ -2254,6 +2283,193 @@ class GameScene extends Phaser.Scene {
     }
   }
 
+  // Куда игрок чаще смещается по вертикали: -1 — вверх, +1 — вниз, 0 — центр.
+  // Нужно для «срезки» прицела в любимую сторону и смещения прорехи кольца.
+  playerSideBias() {
+    if (!this.playerHabits || !this.playerHabits.length) return 0;
+    let top = 0;
+    let mid = 0;
+    let bot = 0;
+    for (let row = 0; row < 6; row++) {
+      let rowSum = 0;
+      for (let col = 0; col < 8; col++) rowSum += this.playerHabits[row * 8 + col];
+      if (row <= 1) top += rowSum;
+      else if (row >= 4) bot += rowSum;
+      else mid += rowSum;
+    }
+    const total = top + mid + bot;
+    if (total < 0.5) return 0;
+    if (top > bot * 1.25 && top > mid * 0.8) return -1;
+    if (bot > top * 1.25 && bot > mid * 0.8) return 1;
+    return 0;
+  }
+
+  // Чем игрок угрожает прямо сейчас: лазер / плазма / обычные снаряды
+  currentPlayerThreat() {
+    if (this.weapon === 'laser') return 'laser';
+    if (this.weapon === 'orb') return 'orb';
+    if (this.time.now - (this.lastPlayerShotAt || 0) < 900) return 'bullets';
+    return null;
+  }
+
+  // Вспышка «блок» на Гладилусе при срабатывании контр-стойки
+  showGladiusBlock(e, color) {
+    if (this.time.now < (e.getData('blockFxAt') || 0)) return;
+    e.setData('blockFxAt', this.time.now + 90);
+    const g = this.add
+      .image(e.x, e.y, 'glow')
+      .setDepth(23)
+      .setTint(color)
+      .setAlpha(0.75)
+      .setScale(0.9)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({
+      targets: g,
+      scale: 1.9,
+      alpha: 0,
+      duration: 220,
+      onComplete: () => g.destroy()
+    });
+  }
+
+  // Смена позиции рывком по вертикали (приём «Марево»)
+  gladiusBlink(e) {
+    const cfg = CFG.superboss;
+    const dir = this.player.y <= e.y ? 1 : -1;
+    let ny = e.y + dir * cfg.blinkOffset;
+    if (ny < 90 || ny > GAME_HEIGHT - 90) ny = e.y - dir * cfg.blinkOffset;
+    ny = Phaser.Math.Clamp(ny, 90, GAME_HEIGHT - 90);
+    const oldX = e.x;
+    const oldY = e.y;
+    e.body.reset(oldX, ny);
+    e.setData('baseY', ny);
+    [oldY, ny].forEach((py, i) => {
+      const fl = this.add
+        .image(oldX, py, 'glow')
+        .setDepth(22)
+        .setTint(0x7fd0ff)
+        .setAlpha(0.8)
+        .setScale(i ? 1.3 : 1.8)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({
+        targets: fl,
+        alpha: 0,
+        scale: i ? 2.2 : 2.6,
+        duration: 240,
+        onComplete: () => fl.destroy()
+      });
+    });
+  }
+
+  // Реакция Гладилуса на оружие игрока: подбирает контр-стойку с щитом-куполом
+  updateGladiusCounter(e, dt) {
+    const cfg = CFG.superboss;
+    const nowG = this.gameTime;
+    const shield = e.getData('gladiusShield');
+    if (shield && shield.active) {
+      const until = e.getData('counterUntil') || 0;
+      if (nowG > until) {
+        const baseGlow = e.getData('gladiusGlow');
+        const g0 = e.getData('glow');
+        if (g0 && g0.active && baseGlow) g0.setTint(baseGlow);
+        e.setData('gladiusShield', null);
+        shield.destroy();
+      } else {
+        shield.setPosition(e.x, e.y);
+        shield.rotation += dt * 1.1;
+        shield.setAlpha(0.45 + 0.22 * Math.sin(this.enemyTime * 6));
+      }
+    }
+    if (nowG < (e.getData('counterReadyAt') || 0)) return;
+    const threat = this.currentPlayerThreat();
+    if (!threat) return;
+    const col = threat === 'laser'
+      ? 0xc060ff
+      : threat === 'orb'
+        ? 0xffb04a
+        : 0x7fd0ff;
+    const dur = threat === 'laser'
+      ? cfg.counterLaserSec
+      : threat === 'orb'
+        ? cfg.counterOrbSec
+        : cfg.counterBulletsSec;
+    e.setData('counterUntil', nowG + dur);
+    e.setData('counterReadyAt', nowG + cfg.counterCooldownSec);
+    e.setData('counterKind', threat);
+    if (threat === 'laser') {
+      e.setData('laserShieldUntil', nowG + dur);
+      this.showFloatingText(e.x, e.y - 86, 'ЗЕРКАЛО ЛУЧА', '#c060ff');
+    } else if (threat === 'orb') {
+      e.setData('orbShieldUntil', nowG + dur);
+      this.showFloatingText(e.x, e.y - 86, 'ПАНЦИРЬ ОТ ПЛАЗМЫ', '#ffb04a');
+    } else {
+      e.setData('evadeUntil', nowG + dur);
+      e.setData('evadeCount', 0);
+      this.showFloatingText(e.x, e.y - 86, 'МАРЕВО', '#7fd0ff');
+      this.gladiusBlink(e);
+    }
+    const oldShield = e.getData('gladiusShield');
+    if (oldShield && oldShield.active) oldShield.destroy();
+    const sh = this.add
+      .image(e.x, e.y, 'enemy-shield')
+      .setDepth(19.2)
+      .setTint(col)
+      .setAlpha(0.6)
+      .setScale(cfg.counterShieldScale);
+    e.setData('gladiusShield', sh);
+    const g0 = e.getData('glow');
+    if (g0 && g0.active) g0.setTint(col);
+    Sfx.shieldHit();
+  }
+
+  // План «Двойного залпа»: веер по точке с заданным упреждением
+  gladiusDoublePlan(e, lead, count) {
+    const sb = CFG.superboss;
+    const pp = this.predictPlayerPos(lead);
+    const bias = this.playerSideBias();
+    const aimY = Phaser.Math.Clamp(pp.y + bias * sb.biasAimOffset, 40, GAME_HEIGHT - 40);
+    const baseAng = Math.atan2(aimY - e.y, pp.x - e.x);
+    const spread = sb.bladesFan * 0.65;
+    const angles = [];
+    for (let i = 0; i < count; i++) {
+      const k = count > 1 ? i / (count - 1) - 0.5 : 0;
+      angles.push(baseAng + k * spread);
+    }
+    return { baseAng: baseAng, angles: angles };
+  }
+
+  // Модуль «Двойной залп»: первый веер сразу, второй — с задержкой и большим
+  // упреждением (ловит тех, кто продолжает двигаться в ту же сторону)
+  startGladiusDouble(e, phase) {
+    const cfg = CFG.superboss;
+    const count = cfg.doubleCount + Math.floor(phase / 2);
+    const plan = this.gladiusDoublePlan(e, cfg.leadSec + phase * 0.04, count);
+    this.fireEnemyAngles(e, plan.angles, plan.baseAng);
+    e.setData('followupAt', this.gameTime + cfg.doubleSecondSec);
+    e.setData('followupPhase', phase);
+  }
+
+  // План «Кольца клинков»: кольцо с прорехой, смещённой от привычки игрока
+  // (жмётся вверх — прореха ниже линии прицела, и наоборот)
+  gladiusRingPlan(e) {
+    const cfg = CFG.superboss;
+    const phase = e.getData('phaseIndex') || 0;
+    const pp = this.predictPlayerPos(cfg.leadSec);
+    const baseAng = Math.atan2(pp.y - e.y, pp.x - e.x);
+    const bias = this.playerSideBias();
+    const shift = cfg.ringGapShift * (bias > 0 ? -1 : 1);
+    const gapAng = baseAng + shift;
+    const count = cfg.ringCount + phase * cfg.ringPerPhase;
+    const angles = [];
+    for (let i = 0; i < count; i++) {
+      const a = baseAng + (Math.PI * 2 * i) / count;
+      const d = Phaser.Math.Angle.Wrap(a - gapAng);
+      if (Math.abs(d) < cfg.ringGapHalf) continue;
+      angles.push(a);
+    }
+    return { baseAng: baseAng, angles: angles };
+  }
+
   // Выполнение модуля атаки текущей фазы
   gladiusExecuteAttack(e, mod) {
     const cfg = CFG.superboss;
@@ -2269,6 +2485,13 @@ class GameScene extends Phaser.Scene {
     } else if (mod === 'rush') {
       this.clearTelegraph(e);
       this.startGladiusRush(e, phase);
+    } else if (mod === 'double') {
+      this.clearTelegraph(e);
+      this.startGladiusDouble(e, phase);
+    } else if (mod === 'ring') {
+      this.clearTelegraph(e);
+      const plan = this.gladiusRingPlan(e);
+      this.fireEnemyAngles(e, plan.angles, plan.baseAng);
     } else {
       this.clearTelegraph(e);
       this.spawnGladiusMinions(e, phase);
@@ -2306,8 +2529,12 @@ class GameScene extends Phaser.Scene {
   // Модуль «Клинок-вихрь»: рывок через экран на предсказанной высоте игрока
   startGladiusRush(e, phase) {
     e.setData('gladiusState', 'rush');
-    const pp = this.predictPlayerPos(CFG.superboss.leadSec + 0.12);
-    e.setData('rushY', Phaser.Math.Clamp(pp.y, 90, GAME_HEIGHT - 90));
+    const cfg = CFG.superboss;
+    const pp = this.predictPlayerPos(cfg.leadSec + 0.12);
+    const bias = this.playerSideBias();
+    e.setData('rushY', Phaser.Math.Clamp(
+      pp.y + bias * cfg.biasAimOffset, 90, GAME_HEIGHT - 90
+    ));
     e.setData('rushTrailAt', 0);
     this.cameras.main.shake(180, 0.009);
     this.showFloatingText(e.x, e.y - 70, 'КЛИНОК-ВИХРЬ', '#ff5a3c');
@@ -2472,7 +2699,7 @@ class GameScene extends Phaser.Scene {
             if (direct) {
               // Прямое попадание: тяжёлый урон цели + взрыв по площади
               this.explodeOrb(hx, hy, target);
-              this.damageEnemy(target, b.getData('damage') || CFG.weapon.orbDamage);
+              this.damageEnemy(target, b.getData('damage') || CFG.weapon.orbDamage, 'orb');
             } else {
               // Пролёт рядом: только взрыв по площади (задевает цель осколками)
               this.explodeOrb(hx, hy, null);
@@ -2643,7 +2870,7 @@ class GameScene extends Phaser.Scene {
         e.setData('burnTicks', burnTicks - 1);
         e.setData('burnNextAt', now + CFG.weapon.orbBurnTickMs);
         if (this.burnEmitter) this.burnEmitter.emitParticleAt(e.x, e.y, 3);
-        this.damageEnemy(e, CFG.weapon.orbBurnDamage);
+        this.damageEnemy(e, CFG.weapon.orbBurnDamage, 'orb');
         if (!e.active) return; // сгорел — дальше по нему не идём
       }
       // Поджог от лазера: пока враг горит, летят искры и огонь
@@ -3078,6 +3305,14 @@ class GameScene extends Phaser.Scene {
       const mod = enemy.getData('gladiusModule') || plan[ph % plan.length];
       if (mod === 'blades') return this.gladiusBladePlan(enemy);
       if (mod === 'spores') return this.gladiusSporePlan(enemy);
+      if (mod === 'double') {
+        return this.gladiusDoublePlan(
+          enemy,
+          CFG.superboss.leadSec + ph * 0.04,
+          CFG.superboss.doubleCount + Math.floor(ph / 2)
+        );
+      }
+      if (mod === 'ring') return this.gladiusRingPlan(enemy);
       return { baseAng: baseAng, angles: [] };
     }
     if (bossType === 'hive') {
@@ -3668,6 +3903,12 @@ class GameScene extends Phaser.Scene {
       });
       enemy.setData('gladiusArms', null);
     }
+    // Купол-контрстойка Гладилуса
+    const gShield = enemy.getData('gladiusShield');
+    if (gShield) {
+      if (gShield.active) gShield.destroy();
+      enemy.setData('gladiusShield', null);
+    }
   }
 
   // Таймеры бонусов
@@ -3712,7 +3953,7 @@ class GameScene extends Phaser.Scene {
     if ((enemy.getData('shieldHp') || 0) <= 0) Sfx.hit();
 
     if (kind === 'orb') this.explodeOrb(hitX, hitY, enemy);
-    this.damageEnemy(enemy, damage);
+    this.damageEnemy(enemy, damage, kind === 'orb' ? 'orb' : 'bullet');
   }
 
   // Вспышка щита при попадании без слома
@@ -3759,7 +4000,7 @@ class GameScene extends Phaser.Scene {
   }
 
   // Вспышка от попадания + оттенок по статусам (поджог/замедление)
-  damageEnemy(enemy, damage) {
+  damageEnemy(enemy, damage, kind) {
     if (!enemy || !enemy.active) return;
     let dmg = Math.max(0, Number(damage) || 0);
     if (dmg <= 0) return;
@@ -3767,6 +4008,27 @@ class GameScene extends Phaser.Scene {
     // Неуязвимость на смене фазы супербосса
     const invulnUntil = enemy.getData('invulnUntil') || 0;
     if (invulnUntil && this.time.now < invulnUntil) return;
+
+    // Контр-стойки Гладилуса против оружия игрока (этап 2)
+    if ((enemy.getData('bossType') || '') === 'gladius') {
+      const dKind = kind || 'bullet';
+      if (dKind === 'orb' && this.gameTime < (enemy.getData('orbShieldUntil') || 0)) {
+        // «Панцирь от плазмы»: урон плазмы уменьшается на 2
+        dmg = Math.max(0, dmg - 2);
+        if (dmg <= 0) {
+          this.showGladiusBlock(enemy, 0xffb04a);
+          return;
+        }
+      } else if (dKind === 'bullet' && this.gameTime < (enemy.getData('evadeUntil') || 0)) {
+        // «Марево»: каждый второй снаряд проходит мимо
+        const n = (enemy.getData('evadeCount') || 0) + 1;
+        enemy.setData('evadeCount', n);
+        if (n % 2 === 1) {
+          this.showGladiusBlock(enemy, 0x7fd0ff);
+          return;
+        }
+      }
+    }
 
     // Энергощит щитоносца: сначала поглощает урон, излишек идёт в корпус
     const shieldHp = enemy.getData('shieldHp') || 0;
@@ -3851,7 +4113,7 @@ class GameScene extends Phaser.Scene {
       if (Phaser.Math.Distance.Between(x, y, e.x, e.y) > radius) return;
       // Поджог и замедление получают все в радиусе, включая цель прямого попадания
       this.applyOrbStatus(e);
-      if (e !== except) this.damageEnemy(e, CFG.weapon.orbSplashDamage);
+      if (e !== except) this.damageEnemy(e, CFG.weapon.orbSplashDamage, 'orb');
     });
 
     Sfx.plasmaBurst();

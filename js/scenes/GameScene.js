@@ -1329,7 +1329,7 @@ class GameScene extends Phaser.Scene {
         : isBossGladius
           ? 'gladius-body-' + gladiusSkin.key
           : isPolyp
-            ? 'polyp-' + pStyle.key + suffix
+            ? (mini ? 'boss-polyp-body' : 'polyp-' + pStyle.key + suffix)
             : 'drone' + suffix;
     const enemy = this.enemies.create(x, y, key);
 
@@ -1350,7 +1350,12 @@ class GameScene extends Phaser.Scene {
       : isPolyp
         ? (sizeFactor - 0.95) / 0.4
         : (sizeFactor - 0.68) / 0.7;
-    const sc = vis * sizeFactor;
+    // Текстуры боссов рисуются крупнее (bossTexScale), поэтому спрайт
+    // показываем пропорционально мельче — мир тот же, детализация выше.
+    const bossTexScale = CFG.art.bossTexScale || this.texScale;
+    const sc = mini
+      ? (CFG.art.alienScale * sizeFactor) / bossTexScale
+      : vis * sizeFactor;
     const behavior = isPolyp || mini
       ? 'sessile'
       : preset && preset.behavior
@@ -1407,12 +1412,18 @@ class GameScene extends Phaser.Scene {
     const extra = [];
 
     if (isPolyp) {
-      // Хитбокс — только по телу: щупальца декоративные
-      const r = (20 * sizeFactor) / sc;
+      // Хитбокс — только по телу: щупальца декоративные.
+      // У стража-полипа своя крупная текстура и раскладка
+      const bp = mini ? Art.BOSS_PARTS.polyp : null;
+      const hitR = mini ? bp.hitR : 20;
+      const r = (hitR * sizeFactor) / sc;
+      const bodyW = mini ? bp.texW : pStyle.w;
+      const bodyH = mini ? bp.texH : pStyle.h;
+      const bodyScale = mini ? bossTexScale : this.texScale;
       enemy.setCircle(
         r,
-        (pStyle.w * this.texScale) / 2 - r,
-        (pStyle.h * this.texScale) / 2 - r
+        (bodyW * bodyScale) / 2 - r,
+        (bodyH * bodyScale) / 2 - r
       );
       // Сидячая тварь: медленный дрейф с миром, без маневров.
       // Страж сектора остаётся на экране и ведёт бой (см. updateEntities).
@@ -1421,7 +1432,9 @@ class GameScene extends Phaser.Scene {
       enemy.setData('baseVx', polyBase);
       enemy.setData('canShoot', true);
       // Кислота вылетает из центрального рта
-      enemy.setData('muzzle', pStyle.muzzle * sizeFactor);
+      enemy.setData('muzzle', mini
+        ? bp.muzzle * sizeFactor
+        : pStyle.muzzle * sizeFactor);
 
       // Тело медленно «дышит»: полип пульсирует, как живой
       this.tweens.add({
@@ -1439,8 +1452,8 @@ class GameScene extends Phaser.Scene {
       const r = (P.hitR * sizeFactor) / sc;
       enemy.setCircle(
         r,
-        (P.texW * this.texScale) / 2 - r,
-        (P.texH * this.texScale) / 2 - r
+        (P.texW * bossTexScale) / 2 - r,
+        (P.texH * bossTexScale) / 2 - r
       );
       enemy.setData('baseVx', 0);
       enemy.setData('canShoot', true);
@@ -1451,8 +1464,8 @@ class GameScene extends Phaser.Scene {
       const r = (P.hitR * sizeFactor) / sc;
       enemy.setCircle(
         r,
-        (P.texW * this.texScale) / 2 - r,
-        (P.texH * this.texScale) / 2 - r
+        (P.texW * bossTexScale) / 2 - r,
+        (P.texH * bossTexScale) / 2 - r
       );
       enemy.setData('baseVx', 0);
       enemy.setData('canShoot', true);
@@ -1473,8 +1486,8 @@ class GameScene extends Phaser.Scene {
       const r = (P.hitR * sizeFactor) / sc;
       enemy.setCircle(
         r,
-        (P.texW * this.texScale) / 2 - r,
-        (P.texH * this.texScale) / 2 - r
+        (P.texW * bossTexScale) / 2 - r,
+        (P.texH * bossTexScale) / 2 - r
       );
       enemy.setData('baseVx', 0);
       enemy.setData('canShoot', true);
@@ -1516,14 +1529,18 @@ class GameScene extends Phaser.Scene {
         ? 1.75
         : isBossGladius
           ? 1.6
-          : (isPolyp ? 0.8 : 0.45) * sizeFactor;
+          : isPolyp && mini
+            ? 1.55
+            : (isPolyp ? 0.8 : 0.45) * sizeFactor;
     const glowTint = isBossRay
       ? 0xffb04a
       : isBossHive
         ? 0xc9ff7a
         : isBossGladius
           ? gladiusSkin.glow
-          : skin.glow;
+          : isPolyp && mini
+            ? 0x9bff4d
+            : skin.glow;
     const glow = this.add
       .image(enemy.x, enemy.y, 'glow')
       .setDepth(17)
@@ -1565,13 +1582,26 @@ class GameScene extends Phaser.Scene {
 
     if (isPolyp) {
       // Щупальца: цепочки спрайтов вокруг тела. У цветка — одиночные лепестки.
-      const tentKey = 'polyp-' + pStyle.key + '-tent' + suffix;
+      // У стража-полипа — своя крупная текстура и раскладка-корона
+      const bp = mini ? Art.BOSS_PARTS.polyp : null;
+      const tentKey = mini
+        ? bp.tentKey
+        : 'polyp-' + pStyle.key + '-tent' + suffix;
+      const tentCount = mini ? bp.tentCount : pStyle.tent;
+      const tentSegs = mini ? bp.tentSegs : pStyle.segs;
+      const segScale = mini ? bp.tentSegScale : pStyle.segScale;
       const tents = [];
-      for (let i = 0; i < pStyle.tent; i++) {
+      for (let i = 0; i < tentCount; i++) {
         let ax;
         let ay;
         let base;
-        if (pStyle.anchor === 'rim') {
+        if (mini) {
+          // Корона: щупальца расходятся по кругу вокруг купола
+          const a = (i / tentCount) * Math.PI * 2 + 0.22;
+          ax = Math.cos(a) * bp.ax;
+          ay = Math.sin(a) * bp.ay;
+          base = a + 0.35;
+        } else if (pStyle.anchor === 'rim') {
           // Медуза: нити свисают с нижней кромки купола
           const t = pStyle.tent === 1 ? 0.5 : i / (pStyle.tent - 1);
           ax = (t - 0.5) * 2 * pStyle.ax;
@@ -1585,12 +1615,12 @@ class GameScene extends Phaser.Scene {
           base = a + pStyle.base;
         }
         // Глубина: нижние щупальца перед телом, верхние — за ним
-        const depth = pStyle.key === 'c' ? 18.4 : (ay >= 0 ? 18.35 : 17.6);
+        const depth = !mini && pStyle.key === 'c' ? 18.4 : (ay >= 0 ? 18.35 : 17.6);
         const segs = [];
-        for (let s = 0; s < pStyle.segs; s++) {
+        for (let s = 0; s < tentSegs; s++) {
           const seg = this.add
             .image(enemy.x, enemy.y, tentKey)
-            .setScale(sc * pStyle.segScale * (1 - s * 0.12))
+            .setScale(sc * segScale * (1 - s * 0.12))
             .setDepth(depth - s * 0.01)
             .setOrigin(0.06, 0.5);
           segs.push(seg);
@@ -1674,6 +1704,9 @@ class GameScene extends Phaser.Scene {
       });
       enemy.setData('limbs', limbsList);
     }
+
+    // Живые эффекты боссов: пульсирующие эмиссивные слои + частицы
+    if (mini) this.setupBossFx(enemy, bossType, k, gladiusSkin);
 
     // Короткий скрежет при появлении (внутри есть ограничитель частоты)
     Sfx.screech();
@@ -2656,6 +2689,159 @@ class GameScene extends Phaser.Scene {
     }
   }
 
+  // --- Живые эффекты боссов: эмиссивные слои и частицы -------------------
+  // У каждого босса пульсирующие аддитивные свечения (ядро/капсулы/пасть)
+  // и редкий фоновый эмиттер: слизь у полипа, искры сопел ската, споры
+  // матки, металлические искры клинков Гладилуса.
+  setupBossFx(enemy, bossType, k, gladiusSkin) {
+    const glows = [];
+    let emitter = null;
+    let emitEvery = 0.5;
+    let spots = null;
+    let spread = 10;
+    let attackBoost = false;
+    const addGlow = (cfg) => {
+      const img = this.add
+        .image(enemy.x, enemy.y, 'glow')
+        .setDepth(18.9)
+        .setTint(cfg.color)
+        .setAlpha(cfg.alpha)
+        .setScale(cfg.scale)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      glows.push({
+        img: img,
+        ox: cfg.ox || 0,
+        oy: cfg.oy || 0,
+        scale: cfg.scale,
+        alpha: cfg.alpha,
+        amp: cfg.amp !== undefined ? cfg.amp : 0.25,
+        freq: cfg.freq || 2.5,
+        phase: Math.random() * Math.PI * 2
+      });
+    };
+    if (bossType === 'polyp') {
+      addGlow({ ox: 0, oy: 2, scale: 0.95, color: 0x9bff4d, alpha: 0.35, amp: 0.28, freq: 2.6 });
+      emitter = this.add.particles(0, 0, 'acid', {
+        lifespan: { min: 700, max: 1100 },
+        speedY: { min: 18, max: 46 },
+        speedX: { min: -8, max: 8 },
+        gravityY: 110,
+        scale: { start: 0.75, end: 0.2 },
+        alpha: { start: 0.8, end: 0 },
+        emitting: false
+      }).setDepth(18.8);
+      emitEvery = 0.55;
+      spots = [[0, 3]];
+      spread = 4;
+    } else if (bossType === 'ray') {
+      addGlow({ ox: -22, oy: 0, scale: 0.78, color: 0xffb04a, alpha: 0.5, amp: 0.3, freq: 3.4 });
+      addGlow({ ox: 30, oy: 0, scale: 0.5, color: 0xff8a3c, alpha: 0.4, amp: 0.22, freq: 2.6 });
+      emitter = this.add.particles(0, 0, 'spark', {
+        lifespan: { min: 220, max: 380 },
+        speed: { min: 12, max: 46 },
+        angle: { min: 150, max: 210 },
+        scale: { start: 0.5, end: 0 },
+        alpha: { start: 0.75, end: 0 },
+        tint: [0xffb04a, 0xff8a3c, 0xffe0a0],
+        blendMode: 'ADD',
+        emitting: false
+      }).setDepth(18.7);
+      emitEvery = 0.11;
+      spots = [[32, 0]];
+      spread = 3;
+    } else if (bossType === 'hive') {
+      addGlow({ ox: 10, oy: -9, scale: 0.66, color: 0xc9ff7a, alpha: 0.4, amp: 0.24, freq: 1.9 });
+      addGlow({ ox: 15, oy: 10, scale: 0.58, color: 0xc9ff7a, alpha: 0.35, amp: 0.22, freq: 1.6 });
+      addGlow({ ox: -25, oy: 0, scale: 0.6, color: 0x9bff4d, alpha: 0.38, amp: 0.26, freq: 2.8 });
+      emitter = this.add.particles(0, 0, 'spark', {
+        lifespan: { min: 1800, max: 2800 },
+        speed: { min: 4, max: 18 },
+        angle: { min: 0, max: 360 },
+        gravityY: 16,
+        scale: { start: 0.55, end: 0.12 },
+        alpha: { start: 0.55, end: 0 },
+        tint: [0x9bff4d, 0xd9ff9a],
+        blendMode: 'ADD',
+        emitting: false
+      }).setDepth(18.6);
+      emitEvery = 0.22;
+      spots = [[10, -9], [15, 10], [-20, 4]];
+      spread = 14;
+    } else if (bossType === 'gladius') {
+      const gCol = gladiusSkin ? gladiusSkin.glow : 0x9bff4d;
+      addGlow({ ox: -15, oy: 0, scale: 0.62, color: gCol, alpha: 0.45, amp: 0.26, freq: 3.0 });
+      addGlow({ ox: 0, oy: 0, scale: 1.15, color: gCol, alpha: 0.12, amp: 0.3, freq: 1.5 });
+      emitter = this.add.particles(0, 0, 'spark', {
+        lifespan: { min: 200, max: 360 },
+        speed: { min: 10, max: 52 },
+        angle: { min: 0, max: 360 },
+        scale: { start: 0.45, end: 0 },
+        alpha: { start: 0.8, end: 0 },
+        tint: [0xffe0a0, gCol, 0xffffff],
+        blendMode: 'ADD',
+        emitting: false
+      }).setDepth(18.8);
+      emitEvery = 0.28;
+      spots = [[-6, -10], [-6, 12], [18, 0], [26, 0]];
+      spread = 8;
+      attackBoost = true;
+    }
+    if (!glows.length && !emitter) return;
+    enemy.setData('bossFx', {
+      glows: glows,
+      emitter: emitter,
+      emitEvery: emitEvery,
+      emitAcc: 0,
+      spots: spots,
+      spread: spread,
+      k: k,
+      attackBoost: attackBoost
+    });
+  }
+
+  updateBossFx(e, dt) {
+    const fx = e.getData('bossFx');
+    if (!fx) return;
+    const rot = e.rotation || 0;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const kk = fx.k || CFG.art.alienScale;
+    for (let i = 0; i < fx.glows.length; i++) {
+      const gl = fx.glows[i];
+      const img = gl.img;
+      if (!img || !img.active) continue;
+      const ox = gl.ox * kk;
+      const oy = gl.oy * kk;
+      img.setPosition(e.x + ox * cosR - oy * sinR, e.y + ox * sinR + oy * cosR);
+      const pulse = 0.5 + 0.5 * Math.sin(this.enemyTime * gl.freq + gl.phase);
+      img.setAlpha(gl.alpha * (1 - gl.amp + gl.amp * 2 * pulse));
+      img.setScale(gl.scale * (0.88 + 0.24 * pulse));
+    }
+    if (fx.emitter) {
+      fx.emitAcc += dt;
+      let every = fx.emitEvery;
+      if (fx.attackBoost && (e.getData('attackAnim') || 0) > 0.4) every *= 0.45;
+      if (fx.emitAcc >= every) {
+        fx.emitAcc = 0;
+        let ox = 0;
+        let oy = 0;
+        if (fx.spots && fx.spots.length) {
+          const sp = Phaser.Math.RND.pick(fx.spots);
+          ox = sp[0] + Phaser.Math.FloatBetween(-fx.spread, fx.spread);
+          oy = sp[1] + Phaser.Math.FloatBetween(-fx.spread, fx.spread);
+        } else {
+          ox = Phaser.Math.FloatBetween(-fx.spread, fx.spread);
+          oy = Phaser.Math.FloatBetween(-fx.spread, fx.spread);
+        }
+        fx.emitter.emitParticleAt(
+          e.x + ox * cosR - oy * sinR,
+          e.y + ox * sinR + oy * cosR,
+          1
+        );
+      }
+    }
+  }
+
   spawnPickup() {
     // Веса: щит, скорострельность и замедление чаще, новое оружие реже
     const weights = [
@@ -2948,6 +3134,7 @@ class GameScene extends Phaser.Scene {
       // Свечение и хвост следуют за врагом
       const glow = e.getData('glow');
       if (glow && glow.active) glow.setPosition(e.x, e.y);
+      if (e.getData('miniBoss')) this.updateBossFx(e, dt);
 
       // Вспышка-телеграф атаки тоже следует за врагом
       const telGlow = e.getData('telGlow');
@@ -4043,6 +4230,15 @@ class GameScene extends Phaser.Scene {
     if (gShield) {
       if (gShield.active) gShield.destroy();
       enemy.setData('gladiusShield', null);
+    }
+    // Эмиссивные слои и частицы босса
+    const fx = enemy.getData('bossFx');
+    if (fx) {
+      (fx.glows || []).forEach((g) => {
+        if (g.img && g.img.active) g.img.destroy();
+      });
+      if (fx.emitter) fx.emitter.destroy();
+      enemy.setData('bossFx', null);
     }
   }
 

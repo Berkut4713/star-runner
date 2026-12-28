@@ -34,6 +34,52 @@ const BOSS_SKINS = {
   }
 };
 
+// Палитры супербосса «Гладилус»: каждый раз при появлении выбирается своя
+// (сталь, ржавчина или холод) — внешность босса меняется от встречи к встрече.
+const GLADIUS_SKINS = [
+  {
+    key: 'steel',
+    top: 'rgb(112,126,110)',
+    mid: 'rgb(56,68,56)',
+    deep: 'rgb(11,15,11)',
+    rim: 'rgba(224,238,208,0.55)',
+    blade: 'rgb(188,204,176)',
+    bladeEdge: 'rgba(240,255,225,0.95)',
+    bladeDark: 'rgb(62,76,62)',
+    vein: 'rgba(155,255,77,0.55)',
+    veinDot: 'rgba(190,255,120,0.9)',
+    glow: 0x9bff4d
+  },
+  {
+    key: 'rust',
+    top: 'rgb(136,110,86)',
+    mid: 'rgb(72,54,42)',
+    deep: 'rgb(16,11,9)',
+    rim: 'rgba(238,214,180,0.5)',
+    blade: 'rgb(206,174,136)',
+    bladeEdge: 'rgba(255,236,196,0.95)',
+    bladeDark: 'rgb(84,64,46)',
+    vein: 'rgba(255,176,80,0.55)',
+    veinDot: 'rgba(255,206,130,0.9)',
+    glow: 0xffb04a
+  },
+  {
+    key: 'cold',
+    top: 'rgb(104,124,140)',
+    mid: 'rgb(50,64,78)',
+    deep: 'rgb(9,13,19)',
+    rim: 'rgba(206,230,248,0.55)',
+    blade: 'rgb(178,212,236)',
+    bladeEdge: 'rgba(235,250,255,0.95)',
+    bladeDark: 'rgb(58,78,96)',
+    vein: 'rgba(120,210,255,0.55)',
+    veinDot: 'rgba(170,230,255,0.9)',
+    glow: 0x7fd0ff
+  }
+];
+
+Art.GLADIUS_SKINS = GLADIUS_SKINS;
+
 // Раскладка шарнирных деталей боссов.
 // hx/hy — точка шарнира в координатах текстуры тела;
 // base — базовый угол детали (радианы), dir — направление раскрыва/взмаха.
@@ -88,6 +134,24 @@ Art.BOSS_PARTS = {
       { hx: 52, hy: 78, base: 1.85 }
     ],
     tendrilSegs: 6
+  },
+  gladius: {
+    texW: 96,
+    texH: 70,
+    hitR: 30,
+    jawOrigin: [0.9, 0.5],
+    jaws: [
+      { hx: 27, hy: 27, base: Math.PI - 0.5, dir: 1, segs: 2 },
+      { hx: 27, hy: 43, base: Math.PI + 0.5, dir: -1, segs: 2 }
+    ],
+    armOrigin: [0.08, 0.5],
+    // Две основные руки-клинка: по 2 сегмента руки и лезвие на конце
+    arms: [
+      { hx: 54, hy: 14, base: -2.35, swingDir: 1, segs: ['arm', 'arm', 'blade'], scale: 0.95 },
+      { hx: 54, hy: 56, base: 2.35, swingDir: -1, segs: ['arm', 'arm', 'blade'], scale: 0.95 }
+    ],
+    finOrigin: [0.06, 0.5],
+    finSegs: 3
   }
 };
 
@@ -97,6 +161,7 @@ Object.assign(Art, {
     if (scene.textures.exists('boss-ray')) return;
     this._drawBossRay(scene);
     this._drawBossHive(scene);
+    this._createGladius(scene);
   },
 
   // --- Крейсер-скат: тело, крыло, сегмент хвоста, жало, жвала ------------
@@ -779,6 +844,373 @@ Object.assign(Art, {
       ctx.fillStyle = skin.veinDot;
       ctx.beginPath();
       ctx.arc(16.6, 5.6, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+      tex.refresh();
+    }
+  },
+
+  // --- Супербосс «Гладилус»: три палитры внешности ----------------------
+  // Тело, сегмент руки, клинок, жвала и плавник-шип. Выбор палитры,
+  // число плавников и дополнительных клинков на спине — случайные,
+  // поэтому каждая встреча с Гладилусом выглядит по-своему.
+  _createGladius(scene) {
+    if (scene.textures.exists('gladius-body-steel')) return;
+    GLADIUS_SKINS.forEach((skin) => this._drawGladiusSkin(scene, skin));
+  },
+
+  _drawGladiusSkin(scene, skin) {
+    const S = CFG.art.texScale;
+    const key = skin.key;
+    const path = (ctx, pts) => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+    };
+
+    // --- Тело (96x70): бронированный торс-гладиатор, морда слева ---
+    {
+      const W = 96;
+      const H = 70;
+      const { tex, ctx } = this._canvasTexture(scene, 'gladius-body-' + key, W * S, H * S);
+      ctx.scale(S, S);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      const body = [
+        [6, 35], [10, 24], [18, 16], [28, 10], [40, 7], [54, 6], [68, 9],
+        [80, 15], [90, 25], [93, 35], [90, 45], [80, 55], [68, 61],
+        [54, 64], [40, 63], [28, 60], [18, 54], [10, 46]
+      ];
+      const g = ctx.createLinearGradient(10, 6, 86, 64);
+      g.addColorStop(0, skin.top);
+      g.addColorStop(0.45, skin.mid);
+      g.addColorStop(1, skin.deep);
+      ctx.fillStyle = g;
+      path(ctx, body);
+      ctx.fill();
+
+      // Панцирные пластины: дуги поперёк торса
+      ctx.strokeStyle = 'rgba(5,8,6,0.65)';
+      ctx.lineWidth = 1.1;
+      [38, 50, 62, 74].forEach((x, i) => {
+        ctx.beginPath();
+        ctx.moveTo(x, 9 + i * 1.2);
+        ctx.quadraticCurveTo(x + 5, 35, x, 61 - i * 1.2);
+        ctx.stroke();
+      });
+      // Продольный гребень и рёбра
+      ctx.strokeStyle = 'rgba(6,10,7,0.7)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(30, 35);
+      ctx.quadraticCurveTo(60, 32, 90, 35);
+      ctx.stroke();
+      // Светлая кромка сверху и снизу
+      ctx.strokeStyle = skin.rim;
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(16, 20);
+      ctx.quadraticCurveTo(46, 5.5, 80, 16);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(16, 50);
+      ctx.quadraticCurveTo(46, 64.5, 80, 54);
+      ctx.stroke();
+
+      // Плечевые гнёзда под руки-клинки
+      [[54, 14], [54, 56]].forEach((sock) => {
+        ctx.fillStyle = 'rgb(24,32,24)';
+        ctx.beginPath();
+        ctx.arc(sock[0], sock[1], 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(5,8,6,0.9)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(sock[0], sock[1], 4.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = skin.veinDot;
+        ctx.beginPath();
+        ctx.arc(sock[0], sock[1], 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Кислотные прожилки и узелки на панцире
+      ctx.strokeStyle = skin.vein;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(40, 18);
+      ctx.quadraticCurveTo(52, 30, 46, 44);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(66, 12);
+      ctx.quadraticCurveTo(74, 30, 68, 54);
+      ctx.stroke();
+      ctx.fillStyle = skin.veinDot;
+      [[42, 20], [49, 34], [44, 50], [70, 18], [73, 36], [69, 52]].forEach((p) => {
+        ctx.beginPath();
+        ctx.arc(p[0], p[1], 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Три светящихся глаза-щели на «шлеме» слева
+      ctx.fillStyle = skin.veinDot;
+      [[19, 25, -0.5], [15.5, 35, 0], [19, 45, 0.5]].forEach((e) => {
+        ctx.beginPath();
+        ctx.ellipse(e[0], e[1], 2.6, 1.0, e[2], 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Пасть: тёмная полость, кислотное горло, клыки
+      const mx = 28;
+      const my = 35;
+      const mr = 10;
+      ctx.fillStyle = 'rgb(3,5,3)';
+      ctx.beginPath();
+      ctx.ellipse(mx, my, mr, mr * 0.88, 0, 0, Math.PI * 2);
+      ctx.fill();
+      const throat = ctx.createRadialGradient(mx, my, 0, mx, my, mr * 0.95);
+      throat.addColorStop(0, 'rgba(200,255,120,0.95)');
+      throat.addColorStop(0.55, 'rgba(130,235,70,0.45)');
+      throat.addColorStop(1, 'rgba(96,190,40,0)');
+      ctx.fillStyle = throat;
+      ctx.beginPath();
+      ctx.ellipse(mx, my, mr * 0.84, mr * 0.72, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(228,246,212,0.92)';
+      const teeth = 11;
+      for (let i = 0; i < teeth; i++) {
+        const a = (i / teeth) * Math.PI * 2;
+        const dw = (Math.PI * 2) / teeth / 2.8;
+        ctx.beginPath();
+        ctx.moveTo(mx + Math.cos(a - dw) * mr * 0.96, my + Math.sin(a - dw) * mr * 0.84);
+        ctx.lineTo(mx + Math.cos(a + dw) * mr * 0.96, my + Math.sin(a + dw) * mr * 0.84);
+        ctx.lineTo(mx + Math.cos(a) * mr * 0.54, my + Math.sin(a) * mr * 0.46);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Контур
+      ctx.strokeStyle = 'rgba(4,7,4,0.95)';
+      ctx.lineWidth = 1.5;
+      path(ctx, body);
+      ctx.stroke();
+
+      tex.refresh();
+    }
+
+    // --- Сегмент руки (28x12): хитиновая броня с суставом слева ---
+    {
+      const W = 28;
+      const H = 12;
+      const { tex, ctx } = this._canvasTexture(scene, 'gladius-arm-' + key, W * S, H * S);
+      ctx.scale(S, S);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(2, 4.2);
+      ctx.quadraticCurveTo(13, 2.0, 26.5, 4.8);
+      ctx.lineTo(26.5, 7.2);
+      ctx.quadraticCurveTo(13, 10.2, 2, 7.8);
+      ctx.closePath();
+      const g = ctx.createLinearGradient(0, 2, 0, 10);
+      g.addColorStop(0, skin.top);
+      g.addColorStop(0.5, skin.mid);
+      g.addColorStop(1, skin.deep);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(5,8,6,0.65)';
+      ctx.lineWidth = 0.8;
+      [10, 18].forEach((x) => {
+        ctx.beginPath();
+        ctx.moveTo(x, 2.6);
+        ctx.lineTo(x, 9.4);
+        ctx.stroke();
+      });
+      ctx.strokeStyle = skin.rim;
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(4, 4.0);
+      ctx.quadraticCurveTo(14, 2.4, 25, 4.6);
+      ctx.stroke();
+      ctx.strokeStyle = skin.vein;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(5, 6.2);
+      ctx.quadraticCurveTo(14, 5.6, 24, 6.2);
+      ctx.stroke();
+      // Шарнирный сустав
+      ctx.fillStyle = 'rgb(28,38,28)';
+      ctx.beginPath();
+      ctx.arc(3.4, 6, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(5,8,6,0.9)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.arc(3.4, 6, 3.0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = skin.veinDot;
+      ctx.beginPath();
+      ctx.arc(3.4, 6, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+      tex.refresh();
+    }
+
+    // --- Клинок (46x14): длинное лезвие с яркой режущей кромкой ---
+    {
+      const W = 46;
+      const H = 14;
+      const { tex, ctx } = this._canvasTexture(scene, 'gladius-blade-' + key, W * S, H * S);
+      ctx.scale(S, S);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      // Основа клинка
+      ctx.beginPath();
+      ctx.moveTo(4, 4.0);
+      ctx.quadraticCurveTo(20, 1.4, 39, 3.4);
+      ctx.quadraticCurveTo(45, 4.4, 45.6, 7.4);
+      ctx.quadraticCurveTo(41, 10.2, 32, 10.6);
+      ctx.lineTo(27, 8.6);
+      ctx.lineTo(23, 11.4);
+      ctx.lineTo(18, 9.6);
+      ctx.quadraticCurveTo(10, 10.4, 4, 9.8);
+      ctx.closePath();
+      const g = ctx.createLinearGradient(0, 2, 0, 11);
+      g.addColorStop(0, skin.bladeDark);
+      g.addColorStop(0.5, skin.blade);
+      g.addColorStop(1, skin.bladeDark);
+      ctx.fillStyle = g;
+      ctx.fill();
+      // Режущая кромка — светлая полоса по низу
+      ctx.strokeStyle = skin.bladeEdge;
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(7, 8.6);
+      ctx.quadraticCurveTo(24, 9.2, 43.5, 7.2);
+      ctx.stroke();
+      // Тёмное ребро жёсткости и насечки
+      ctx.strokeStyle = 'rgba(5,8,6,0.6)';
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(6, 5.4);
+      ctx.quadraticCurveTo(22, 3.6, 40, 5.0);
+      ctx.stroke();
+      // Кислотная прожилка к острию
+      ctx.strokeStyle = skin.vein;
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(8, 6.8);
+      ctx.quadraticCurveTo(24, 6.4, 40, 6.0);
+      ctx.stroke();
+      ctx.fillStyle = skin.veinDot;
+      [[18, 6.4], [28, 6.2], [38, 5.8]].forEach((p) => {
+        ctx.beginPath();
+        ctx.arc(p[0], p[1], 0.8, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // Крепление к руке
+      ctx.fillStyle = 'rgb(30,40,30)';
+      ctx.beginPath();
+      ctx.arc(3.6, 7, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(5,8,6,0.9)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.arc(3.6, 7, 3.0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(4,7,4,0.9)';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(4, 4.0);
+      ctx.quadraticCurveTo(20, 1.4, 39, 3.4);
+      ctx.quadraticCurveTo(45, 4.4, 45.6, 7.4);
+      ctx.stroke();
+      tex.refresh();
+    }
+
+    // --- Жвала (24x12): серп с зубьями, шарнир справа ---
+    {
+      const W = 24;
+      const H = 12;
+      const { tex, ctx } = this._canvasTexture(scene, 'gladius-jaw-' + key, W * S, H * S);
+      ctx.scale(S, S);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(22.5, 2.6);
+      ctx.quadraticCurveTo(12, 1.0, 1.6, 5.2);
+      ctx.lineTo(6.0, 5.6);
+      ctx.lineTo(3.8, 7.8);
+      ctx.lineTo(9.4, 6.4);
+      ctx.lineTo(7.6, 9.6);
+      ctx.lineTo(14.0, 7.2);
+      ctx.lineTo(13.4, 10.4);
+      ctx.lineTo(22.5, 8.4);
+      ctx.closePath();
+      const g = ctx.createLinearGradient(0, 1, 24, 11);
+      g.addColorStop(0, skin.top);
+      g.addColorStop(0.55, skin.mid);
+      g.addColorStop(1, skin.deep);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.strokeStyle = skin.rim;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(21.5, 3.0);
+      ctx.quadraticCurveTo(12, 1.6, 2.8, 4.8);
+      ctx.stroke();
+      ctx.fillStyle = skin.veinDot;
+      ctx.beginPath();
+      ctx.arc(2.4, 5.0, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgb(30,40,28)';
+      ctx.beginPath();
+      ctx.arc(22, 5.4, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(5,8,6,0.9)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.arc(22, 5.4, 2.8, 0, Math.PI * 2);
+      ctx.stroke();
+      tex.refresh();
+    }
+
+    // --- Плавник-шип (22x10): гребень на спине ---
+    {
+      const W = 22;
+      const H = 10;
+      const { tex, ctx } = this._canvasTexture(scene, 'gladius-fin-' + key, W * S, H * S);
+      ctx.scale(S, S);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(1.2, 3.4);
+      ctx.quadraticCurveTo(9, 1.2, 20.6, 2.6);
+      ctx.quadraticCurveTo(13, 6.2, 1.2, 6.6);
+      ctx.closePath();
+      const g = ctx.createLinearGradient(0, 1, 22, 9);
+      g.addColorStop(0, skin.mid);
+      g.addColorStop(0.55, skin.top);
+      g.addColorStop(1, skin.deep);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(5,8,6,0.65)';
+      ctx.lineWidth = 0.6;
+      [7, 12, 17].forEach((x) => {
+        ctx.beginPath();
+        ctx.moveTo(x, 1.8);
+        ctx.lineTo(x - 1, 6.0);
+        ctx.stroke();
+      });
+      ctx.strokeStyle = skin.rim;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(2, 3.2);
+      ctx.quadraticCurveTo(9, 1.6, 19.5, 2.6);
+      ctx.stroke();
+      ctx.fillStyle = skin.veinDot;
+      ctx.beginPath();
+      ctx.arc(19.6, 3.0, 0.8, 0, Math.PI * 2);
       ctx.fill();
       tex.refresh();
     }

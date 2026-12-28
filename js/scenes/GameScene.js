@@ -20,6 +20,14 @@ class GameScene extends Phaser.Scene {
     this.bossSpawned = false; // босс текущего сектора уже появился?
     this.bossRef = null; // живой босс сектора (для верхней полосы HP)
     this.bossHistory = []; // последние два типа боссов — без повторов подряд и через один
+    this.gladiusLastPlan = null; // прошлая программа фаз Гладилуса
+    // Слежение за игроком для умных врагов: скорость и карта привычек (8x6)
+    this.playerVx = 0;
+    this.playerVy = 0;
+    this.playerPrevX = 0;
+    this.playerPrevY = 0;
+    this.playerHabits = new Array(48).fill(0);
+    this.playerHabitAt = 0;
     // Анимация полоски корпуса: розовый хвост урона и рост лечения (мс времени старта, 0 — не идёт)
     this.hpGhostStart = 0;
     this.hpGhostFrom = 0;
@@ -603,8 +611,20 @@ class GameScene extends Phaser.Scene {
     const ratio = Math.max(0, Math.min(1, hp / maxHp));
     const rage = !!boss.getData('rage');
     // Цвет полосы и имени у каждого босса свой (в ярости — красный у всех)
-    const typeColor = bossType === 'ray' ? 0xffb04a : bossType === 'hive' ? 0xc9ff7a : 0xff8a3c;
-    const typeText = bossType === 'ray' ? '#ffd27a' : bossType === 'hive' ? '#c9ff7a' : '#ff9a6a';
+    const typeColor = bossType === 'ray'
+      ? 0xffb04a
+      : bossType === 'hive'
+        ? 0xc9ff7a
+        : bossType === 'gladius'
+          ? 0xffd27a
+          : 0xff8a3c;
+    const typeText = bossType === 'ray'
+      ? '#ffd27a'
+      : bossType === 'hive'
+        ? '#c9ff7a'
+        : bossType === 'gladius'
+          ? '#ffd27a'
+          : '#ff9a6a';
     const w = 300;
     const h = 14;
     const x = Math.round(GAME_WIDTH / 2 - w / 2);
@@ -622,8 +642,16 @@ class GameScene extends Phaser.Scene {
     // Риска половины HP (переход в ярость)
     g.lineStyle(1, 0xffffff, 0.4);
     g.lineBetween(x + w / 2, y, x + w / 2, y + h);
+    let title = bossName;
+    if (bossType === 'gladius') {
+      const phaseIdx = boss.getData('phaseIndex') || 0;
+      const plan = boss.getData('phasePlan') || [];
+      const mod = plan.length ? plan[phaseIdx % plan.length] : null;
+      const pname = mod && CFG.superboss.phaseNames ? CFG.superboss.phaseNames[mod] : '';
+      title = bossName + ' - ФАЗА ' + (phaseIdx + 1) + (pname ? ' ' + pname : '');
+    }
     this.bossNameText.setText(
-      (rage ? bossName + ' — ЯРОСТЬ  ' : bossName + '  ') + Math.ceil(hp) + ' / ' + maxHp
+      (rage ? title + ' — ЯРОСТЬ  ' : title + '  ') + Math.ceil(hp) + ' / ' + maxHp
     );
     this.bossNameText.setColor(rage ? '#ff3b30' : typeText);
   }
@@ -632,13 +660,29 @@ class GameScene extends Phaser.Scene {
   bossConfig(type) {
     if (type === 'ray') return CFG.bosses.ray;
     if (type === 'hive') return CFG.bosses.hive;
+    if (type === 'gladius') return CFG.superboss;
     return CFG.miniBoss;
   }
 
   bossDisplayName(type) {
     if (type === 'ray') return CFG.bosses.ray.name;
     if (type === 'hive') return CFG.bosses.hive.name;
+    if (type === 'gladius') return CFG.superboss.name;
     return 'СТРАЖ СЕКТОРА';
+  }
+
+  // Тип босса для текущего сектора: каждый N-й сектор — супербосс Гладилус,
+  // в остальных — обычная случайная ротация (без повторов два раза подряд).
+  pickBossTypeForSector() {
+    const sb = CFG.superboss;
+    if (
+      sb &&
+      this.sector >= sb.firstSector &&
+      (this.sector - sb.firstSector) % sb.everySectors === 0
+    ) {
+      return 'gladius';
+    }
+    return this.chooseBossType();
   }
 
   // Случайный выбор типа босса на сектор: первый босс — полип (знакомство),
@@ -800,6 +844,7 @@ class GameScene extends Phaser.Scene {
     this.background.update(delta, this.worldSpeed * slow);
 
     this.updatePlayer(gameDt);
+    this.trackPlayerMotion(gameDt);
     this.updateSpawns(gameDt);
     this.updateEntities(gameDt);
     this.updateTimers(delta);
@@ -1201,8 +1246,7 @@ class GameScene extends Phaser.Scene {
 
   // Появление босса сектора: тип выбирается по истории секторов
   spawnMiniBoss() {
-    const type = this.chooseBossType();
-    const cfg = this.bossConfig(type);
+    const type = this.pickBossTypeForSector();
     const boss = this.spawnEnemy({ miniBoss: true, bossType: type });
     this.bossRef = boss || null;
     if (boss) {
@@ -1215,7 +1259,13 @@ class GameScene extends Phaser.Scene {
       }
     }
     const name = this.bossDisplayName(type);
-    const color = type === 'ray' ? '#ffd27a' : type === 'hive' ? '#c9ff7a' : '#ff7a3c';
+    const color = type === 'ray'
+      ? '#ffd27a'
+      : type === 'hive'
+        ? '#c9ff7a'
+        : type === 'gladius'
+          ? '#ffe0a0'
+          : '#ff7a3c';
     this.showFloatingText(GAME_WIDTH - 150, GAME_HEIGHT * 0.34, name, color);
     Sfx.telegraph();
   }
@@ -1226,6 +1276,9 @@ class GameScene extends Phaser.Scene {
     const bcfg = mini ? this.bossConfig(bossType) : null;
     const isBossRay = mini && bossType === 'ray';
     const isBossHive = mini && bossType === 'hive';
+    const isBossGladius = mini && bossType === 'gladius';
+    // Палитра Гладилуса случайная: каждая встреча выглядит по-своему
+    const gladiusSkin = isBossGladius ? Phaser.Math.RND.pick(Art.GLADIUS_SKINS) : null;
     // Полипы появляются после polypStartSec, их доля растёт до polypMaxChance
     const polypStart = this.diff.polypStartSec;
     const polypChance = this.elapsed < polypStart
@@ -1234,7 +1287,7 @@ class GameScene extends Phaser.Scene {
     // Босс-полип — всегда анемон (стиль a), у обычных полипов стиль случайный
     const isMinion = !!(preset && preset.minion);
     const isPolyp = mini
-      ? !isBossRay && !isBossHive
+      ? !isBossRay && !isBossHive && !isBossGladius
       : isMinion
         ? false
         : Math.random() < polypChance;
@@ -1262,19 +1315,23 @@ class GameScene extends Phaser.Scene {
       ? 'boss-ray'
       : isBossHive
         ? 'boss-hive'
-        : isPolyp
-          ? 'polyp-' + pStyle.key + suffix
-          : 'drone' + suffix;
+        : isBossGladius
+          ? 'gladius-body-' + gladiusSkin.key
+          : isPolyp
+            ? 'polyp-' + pStyle.key + suffix
+            : 'drone' + suffix;
     const enemy = this.enemies.create(x, y, key);
 
     // Крупнее на экране — страшнее. Плюс у каждой твари свой размер.
     // Масштаб спрайта учитывает разрешение текстуры.
     const vis = CFG.art.alienScale / this.texScale;
-    const sizeFactor = mini
-      ? bcfg.sizeFactor
-      : isPolyp
-        ? Phaser.Math.FloatBetween(0.95, 1.35)
-        : Phaser.Math.FloatBetween(0.68, 1.38);
+    const sizeFactor = isBossGladius
+      ? bcfg.sizeFactor * Phaser.Math.FloatBetween(0.92, 1.08)
+      : mini
+        ? bcfg.sizeFactor
+        : isPolyp
+          ? Phaser.Math.FloatBetween(0.95, 1.35)
+          : Phaser.Math.FloatBetween(0.68, 1.38);
     // Нормированный размер: 0 — самый мелкий, 1 — самый крупный.
     // Мелкие юркие, крупные медленные.
     const sizeNorm = mini
@@ -1298,6 +1355,10 @@ class GameScene extends Phaser.Scene {
     if (mini) {
       enemy.setData('bossType', bossType);
       enemy.setData('bossName', this.bossDisplayName(bossType));
+    }
+    if (isBossGladius) {
+      enemy.setData('gladiusSkin', gladiusSkin.key);
+      enemy.setData('gladiusGlow', gladiusSkin.glow);
     }
     if (isMinion) enemy.setData('minion', true);
     // Боссы всех типов идут по ветке крупных тварей ('polyp')
@@ -1395,6 +1456,20 @@ class GameScene extends Phaser.Scene {
         repeat: -1,
         ease: 'Sine.easeInOut'
       });
+    } else if (isBossGladius) {
+      // Хитбокс Гладилуса — по бронированному торсу (руки-клинки декоративные)
+      const P = Art.BOSS_PARTS.gladius;
+      const r = (P.hitR * sizeFactor) / sc;
+      enemy.setCircle(
+        r,
+        (P.texW * this.texScale) / 2 - r,
+        (P.texH * this.texScale) / 2 - r
+      );
+      enemy.setData('baseVx', 0);
+      enemy.setData('canShoot', true);
+      enemy.setData('muzzle', 46);
+      // Супербосс: программа фаз и состояние движения
+      this.setupGladiusBoss(enemy);
     } else {
       const r = (13 * sizeFactor) / sc;
       enemy.setCircle(
@@ -1428,8 +1503,16 @@ class GameScene extends Phaser.Scene {
       ? 1.35
       : isBossHive
         ? 1.75
-        : (isPolyp ? 0.8 : 0.45) * sizeFactor;
-    const glowTint = isBossRay ? 0xffb04a : isBossHive ? 0xc9ff7a : skin.glow;
+        : isBossGladius
+          ? 1.6
+          : (isPolyp ? 0.8 : 0.45) * sizeFactor;
+    const glowTint = isBossRay
+      ? 0xffb04a
+      : isBossHive
+        ? 0xc9ff7a
+        : isBossGladius
+          ? gladiusSkin.glow
+          : skin.glow;
     const glow = this.add
       .image(enemy.x, enemy.y, 'glow')
       .setDepth(17)
@@ -1467,6 +1550,7 @@ class GameScene extends Phaser.Scene {
     // Шарнирные детали новых боссов (крылья/хвост/жвала или лапы/яйцеклады)
     if (isBossRay) this.setupRayBossParts(enemy, sc, k, extra);
     if (isBossHive) this.setupHiveBossParts(enemy, sc, k, extra);
+    if (isBossGladius) this.setupGladiusBossParts(enemy, sc, k, extra, gladiusSkin.key);
 
     if (isPolyp) {
       // Щупальца: цепочки спрайтов вокруг тела. У цветка — одиночные лепестки.
@@ -1781,6 +1865,515 @@ class GameScene extends Phaser.Scene {
     enemy.setData('bodyAmp', Phaser.Math.FloatBetween(0.02, 0.035));
   }
 
+  // --- Супербосс «Гладилус»: программа фаз --------------------------------
+  // При каждом появлении заново собирается последовательность из 4 разных
+  // модулей атак (порядок случайный, первая фаза не повторяет прошлую встречу).
+  setupGladiusBoss(enemy) {
+    const sb = CFG.superboss;
+    const pool = ['blades', 'rain', 'rush', 'spores', 'summon'];
+    let plan = null;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const shuffled = Phaser.Math.RND.shuffle(pool.slice());
+      plan = shuffled.slice(0, sb.phases);
+      if (!this.gladiusLastPlan || plan[0] !== this.gladiusLastPlan[0]) break;
+    }
+    this.gladiusLastPlan = plan.slice();
+    enemy.setData('phasePlan', plan);
+    enemy.setData('phaseIndex', 0);
+    enemy.setData('gladiusState', 'enter');
+    enemy.setData('nextAttackAt', this.gameTime + 2.4);
+    enemy.setData('attackTel', false);
+    enemy.setData('attackAnim', 0);
+    enemy.setData('jawSnarl', 0.5);
+    enemy.setData('invulnUntil', 0);
+  }
+
+  // --- Шарнирные детали «Гладилуса» ---------------------------------------
+  // Две руки-клинка (2 сегмента руки + лезвие), 1-2 дополнительных клинка
+  // на спине (мутация), 2-4 плавника-шипа (мутация), 2 жвалы по 2 сегмента.
+  setupGladiusBossParts(enemy, sc, k, extra, skinKey) {
+    const P = Art.BOSS_PARTS.gladius;
+    const cx = P.texW / 2;
+    const cy = P.texH / 2;
+    const armKey = 'gladius-arm-' + skinKey;
+    const bladeKey = 'gladius-blade-' + skinKey;
+    const jawKey = 'gladius-jaw-' + skinKey;
+    const finKey = 'gladius-fin-' + skinKey;
+    const partKey = (kind) => (kind === 'blade' ? bladeKey : armKey);
+
+    // Жвалы вокруг пасти (по 2 сегмента)
+    const jaws = P.jaws.map((spec) => {
+      const segs = [];
+      for (let i = 0; i < spec.segs; i++) {
+        const seg = this.add
+          .image(enemy.x, enemy.y, jawKey)
+          .setScale(sc * (0.95 - i * 0.15))
+          .setDepth(18.35)
+          .setOrigin(P.jawOrigin[0], P.jawOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      }
+      return {
+        segs: segs,
+        ox: (spec.hx - cx) * k,
+        oy: (spec.hy - cy) * k,
+        base: spec.base,
+        dir: spec.dir,
+        phase: Math.random() * Math.PI * 2
+      };
+    });
+    enemy.setData('bossJaws', jaws);
+    enemy.setData('jawFreq', Phaser.Math.FloatBetween(1.6, 2.4));
+    enemy.setData('jawSnarl', 0);
+
+    // Руки-клинки: две основные
+    const arms = P.arms.map((spec) => {
+      const segs = [];
+      spec.segs.forEach((kind, i) => {
+        const isBlade = kind === 'blade';
+        const seg = this.add
+          .image(enemy.x, enemy.y, partKey(kind))
+          .setScale(sc * spec.scale * (isBlade ? 0.95 : 0.8 - i * 0.06))
+          .setDepth(isBlade ? 18.55 : 18.45)
+          .setOrigin(P.armOrigin[0], P.armOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      });
+      return {
+        segs: segs,
+        ox: (spec.hx - cx) * k,
+        oy: (spec.hy - cy) * k,
+        base: spec.base,
+        swingDir: spec.swingDir,
+        main: true,
+        phase: Math.random() * Math.PI * 2,
+        freq: Phaser.Math.FloatBetween(1.2, 1.8),
+        amp: Phaser.Math.FloatBetween(0.12, 0.2),
+        elbowFreq: Phaser.Math.FloatBetween(1.6, 2.4),
+        elbowAmp: Phaser.Math.FloatBetween(0.1, 0.18)
+      };
+    });
+
+    // Мутация внешности: 1-2 дополнительных клинка на спине (случайно)
+    const extraBlades = Phaser.Math.Between(1, 2);
+    for (let i = 0; i < extraBlades; i++) {
+      const rootY = Phaser.Math.FloatBetween(cy - 16, cy + 16);
+      const dirUp = rootY < cy;
+      const segs = [];
+      ['arm', 'blade'].forEach((kind, si) => {
+        const seg = this.add
+          .image(enemy.x, enemy.y, partKey(kind))
+          .setScale(sc * 0.62 * (si === 0 ? 0.85 : 1.05))
+          .setDepth(17.9)
+          .setOrigin(P.armOrigin[0], P.armOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      });
+      arms.push({
+        segs: segs,
+        ox: (cx - 4 + i * 8) * k,
+        oy: (rootY - cy) * k,
+        base: dirUp
+          ? Phaser.Math.FloatBetween(-1.1, -0.5)
+          : Phaser.Math.FloatBetween(0.5, 1.1),
+        swingDir: dirUp ? -0.4 : 0.4,
+        main: false,
+        phase: Math.random() * Math.PI * 2,
+        freq: Phaser.Math.FloatBetween(0.9, 1.5),
+        amp: Phaser.Math.FloatBetween(0.14, 0.24),
+        elbowFreq: Phaser.Math.FloatBetween(1.2, 1.9),
+        elbowAmp: Phaser.Math.FloatBetween(0.12, 0.2)
+      });
+    }
+    enemy.setData('gladiusArms', arms);
+
+    // Плавники-шипы на спине: 2-4 цепочки по 3 сегмента (случайно)
+    const fins = [];
+    const finCount = Phaser.Math.Between(2, 4);
+    for (let i = 0; i < finCount; i++) {
+      const t = finCount === 1 ? 0.5 : i / (finCount - 1);
+      const fy = cy - 18 + t * 36 + Phaser.Math.FloatBetween(-3, 3);
+      const segs = [];
+      for (let si = 0; si < P.finSegs; si++) {
+        const seg = this.add
+          .image(enemy.x, enemy.y, finKey)
+          .setScale(sc * (0.72 - si * 0.13))
+          .setDepth(17.7)
+          .setOrigin(P.finOrigin[0], P.finOrigin[1]);
+        segs.push(seg);
+        extra.push(seg);
+      }
+      fins.push({
+        segs: segs,
+        ox: Phaser.Math.FloatBetween(cx + 6, cx + 22) * k,
+        oy: (fy - cy) * k,
+        base: fy < cy - 6
+          ? Phaser.Math.FloatBetween(-1.0, -0.55)
+          : Phaser.Math.FloatBetween(0.55, 1.0),
+        freq: Phaser.Math.FloatBetween(0.9, 1.5),
+        amp: Phaser.Math.FloatBetween(0.18, 0.3),
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+    enemy.setData('tents', fins);
+
+    // Корпус чуть покачивается
+    enemy.setData('bodyFreq', Phaser.Math.FloatBetween(0.9, 1.4));
+    enemy.setData('bodyAmp', Phaser.Math.FloatBetween(0.02, 0.035));
+  }
+
+  // --- Умное слежение за игроком ------------------------------------------
+  // Скорость игрока (сглаженная) и карта «привычек» 8x6 клеток: какие места
+  // он чаще занимает. Использует Гладилус для предсказания и зон-ловушек.
+  trackPlayerMotion(dt) {
+    if (!this.player) return;
+    const px = this.player.x;
+    const py = this.player.y;
+    if (!this.playerPrevX && !this.playerPrevY) {
+      this.playerPrevX = px;
+      this.playerPrevY = py;
+      return;
+    }
+    const step = Math.max(dt, 0.001);
+    const k = Math.min(1, step * 9);
+    this.playerVx = Phaser.Math.Linear(this.playerVx, (px - this.playerPrevX) / step, k);
+    this.playerVy = Phaser.Math.Linear(this.playerVy, (py - this.playerPrevY) / step, k);
+    this.playerPrevX = px;
+    this.playerPrevY = py;
+    if (this.elapsed - this.playerHabitAt >= 0.25) {
+      this.playerHabitAt = this.elapsed;
+      for (let i = 0; i < this.playerHabits.length; i++) {
+        this.playerHabits[i] *= 0.94;
+      }
+      const col = Phaser.Math.Clamp(Math.floor((px / GAME_WIDTH) * 8), 0, 7);
+      const row = Phaser.Math.Clamp(Math.floor((py / GAME_HEIGHT) * 6), 0, 5);
+      this.playerHabits[row * 8 + col] += 1;
+    }
+  }
+
+  // Предсказанная позиция игрока через leadSec с учётом его скорости
+  predictPlayerPos(leadSec) {
+    const lead = leadSec !== undefined ? leadSec : CFG.superboss.leadSec;
+    return {
+      x: Phaser.Math.Clamp(this.player.x + this.playerVx * lead, 50, GAME_WIDTH - 50),
+      y: Phaser.Math.Clamp(this.player.y + this.playerVy * lead, 60, GAME_HEIGHT - 60)
+    };
+  }
+
+  // Самые «обжитые» игроком клетки карты привычек (центры в мировых px)
+  favoriteSpots(count) {
+    const n = count || 2;
+    const cells = this.playerHabits
+      .map((w, i) => ({ w: w, i: i }))
+      .filter((c) => c.w > 0.08)
+      .sort((a, b) => b.w - a.w)
+      .slice(0, n);
+    return cells.map((c) => {
+      const col = c.i % 8;
+      const row = Math.floor(c.i / 8);
+      return {
+        x: ((col + 0.5) / 8) * GAME_WIDTH,
+        y: ((row + 0.5) / 6) * GAME_HEIGHT
+      };
+    });
+  }
+
+  // Уклонение Гладилуса от пуль игрока: если рядом летит очередь в его
+  // сторону, он смещается по вертикали от линии огня
+  evadeBulletsY(e) {
+    let push = 0;
+    this.bullets.getChildren().forEach((b) => {
+      if (!b.active) return;
+      const dx = e.x - b.x;
+      if (dx < -20 || dx > 340) return;
+      const dy = e.y - b.y;
+      if (Math.abs(dy) > 90) return;
+      const dir = dy >= 0 ? 1 : -1;
+      push += dir * (1 - Math.abs(dy) / 90) * (1 - dx / 360);
+    });
+    return Phaser.Math.Clamp(push, -1.6, 1.6);
+  }
+
+  gladiusModuleColor(mod) {
+    if (mod === 'rain') return 0x9bff4d;
+    if (mod === 'rush') return 0xff3b30;
+    if (mod === 'spores') return 0xc060ff;
+    if (mod === 'summon') return 0xffd27a;
+    return 0xffb04a;
+  }
+
+  // План веера клинков (по предсказанной позиции игрока) — общий для
+  // телеграфных линий и самого залпа
+  gladiusBladePlan(e) {
+    const sb = CFG.superboss;
+    const phase = e.getData('phaseIndex') || 0;
+    const pp = this.predictPlayerPos(sb.leadSec + phase * 0.03);
+    const baseAng = Math.atan2(pp.y - e.y, pp.x - e.x);
+    const count = sb.bladesCount + phase * sb.bladesPerPhase;
+    const spread = sb.bladesFan * (1 + phase * 0.08);
+    const angles = [];
+    for (let i = 0; i < count; i++) {
+      const k = count > 1 ? i / (count - 1) - 0.5 : 0;
+      angles.push(baseAng + k * spread);
+    }
+    return { baseAng: baseAng, angles: angles };
+  }
+
+  gladiusSporePlan(e) {
+    const sb = CFG.superboss;
+    const phase = e.getData('phaseIndex') || 0;
+    const pp = this.predictPlayerPos(sb.leadSec);
+    const baseAng = Math.atan2(pp.y - e.y, pp.x - e.x);
+    const count = sb.sporesCount + (phase >= 2 ? 1 : 0);
+    const angles = [];
+    for (let i = 0; i < count; i++) {
+      const k = count > 1 ? i / (count - 1) - 0.5 : 0;
+      angles.push(baseAng + k * 0.34);
+    }
+    return { baseAng: baseAng, angles: angles };
+  }
+
+  // Переход Гладилуса в новую фазу
+  onGladiusPhaseChange(e, phase) {
+    const sb = CFG.superboss;
+    const plan = e.getData('phasePlan') || [];
+    const mod = plan[phase % plan.length];
+    const pname = (sb.phaseNames && sb.phaseNames[mod]) || 'АТАКА';
+    const col = this.gladiusModuleColor(mod);
+    e.setData('phaseIndex', phase);
+    e.setData('attackTel', false);
+    e.setData('invulnUntil', this.time.now + sb.phaseInvulnSec * 1000);
+    e.setData('jawSnarl', 0.8);
+    e.setData('attackAnim', 1);
+    this.clearTelegraph(e);
+    this.showFloatingText(e.x, e.y - 88, 'ФАЗА ' + (phase + 1) + ' - ' + pname, '#ffd27a');
+    this.cameras.main.shake(260, 0.012);
+    this.cameras.main.flash(160, 255, 180, 90);
+    Sfx.telegraph();
+    const g0 = e.getData('glow');
+    if (g0 && g0.active) g0.setTint(col);
+    e.setData('nextAttackAt', this.gameTime + 1.1);
+    this.refreshStatusTint(e);
+  }
+
+  // Движение и планировщик атак Гладилуса
+  updateGladiusBoss(e, dt, phase, cfg) {
+    const slow = this.slowMul();
+    const hp = e.getData('hp') || 0;
+    const maxHp = e.getData('maxHp') || cfg.hp;
+    const curPhase = e.getData('phaseIndex') || 0;
+    // Переход фазы по HP: 100-75-50-25-0%
+    let wantPhase = 0;
+    for (let i = 1; i < cfg.phases; i++) {
+      if (hp <= maxHp * (1 - i / cfg.phases)) wantPhase = i;
+    }
+    if (wantPhase > curPhase && hp > 0) {
+      this.onGladiusPhaseChange(e, wantPhase);
+    }
+    const phaseIdx = e.getData('phaseIndex') || 0;
+    const holdX = GAME_WIDTH - cfg.holdXOffset;
+    const state = e.getData('gladiusState') || 'enter';
+    const attackAnim = Math.max(0, (e.getData('attackAnim') || 0) - dt * 1.9);
+    e.setData('attackAnim', attackAnim);
+
+    // Рывок «Клинок-вихрь»: проход через экран к предсказанной высоте игрока
+    if (state === 'rush') {
+      const rushY = e.getData('rushY') !== undefined ? e.getData('rushY') : this.player.y;
+      const sp = cfg.rushSpeed * (1 + phaseIdx * 0.06) * slow;
+      e.setVelocityX(-sp);
+      e.setVelocityY(
+        Phaser.Math.Clamp(
+          (rushY + Math.sin(this.enemyTime * 5 + phase) * 20 - e.y) * 5,
+          -260,
+          260
+        ) * slow
+      );
+      if (this.lungeEmitter && this.time.now >= (e.getData('rushTrailAt') || 0)) {
+        e.setData('rushTrailAt', this.time.now + 36);
+        this.lungeEmitter.emitParticleAt(e.x + 24, e.y + Phaser.Math.Between(-12, 12), 1);
+      }
+      if (e.x < -140) {
+        const pp = this.predictPlayerPos(cfg.leadSec);
+        e.body.reset(GAME_WIDTH + 150, pp.y);
+        e.setData('gladiusState', 'enter');
+        e.setData('baseY', pp.y);
+        e.setData('nextAttackAt', this.gameTime + 1.1);
+        e.setData('rushTrailAt', 0);
+      }
+      return;
+    }
+
+    // Умное сопровождение: предсказывает позицию игрока и уклоняется от пуль
+    const pp = this.predictPlayerPos(0.45 + phaseIdx * 0.04);
+    const baseY = e.getData('baseY');
+    const dodge = this.evadeBulletsY(e);
+    const wantTargetY = Phaser.Math.Clamp(pp.y + dodge * 70, 90, GAME_HEIGHT - 90);
+    const trackK = Math.min(1, (0.9 + phaseIdx * 0.25) * dt);
+    const nextBase = Phaser.Math.Linear(baseY, wantTargetY, trackK);
+    e.setData('baseY', nextBase);
+
+    if (state === 'enter') {
+      const wantY = nextBase + Math.sin(this.enemyTime * 1.3 + phase) * 22;
+      e.setVelocityX(Phaser.Math.Clamp((holdX - e.x) * 1.7, -280, 40) * slow);
+      e.setVelocityY(Phaser.Math.Clamp((wantY - e.y) * 3.0, -230, 230) * slow);
+      if (e.x <= holdX + 10) e.setData('gladiusState', 'hover');
+    } else {
+      const patrol = holdX +
+        Math.sin(this.enemyTime * (1.15 + phaseIdx * 0.22) + phase) * cfg.patrolAmp;
+      const wantY = nextBase + Math.sin(this.enemyTime * 1.8 + phase) * 20;
+      e.setVelocityX(Phaser.Math.Clamp((patrol - e.x) * 3.2, -350, 350) * slow);
+      e.setVelocityY(Phaser.Math.Clamp((wantY - e.y) * 3.2, -250, 250) * slow);
+    }
+
+    if (e.x >= GAME_WIDTH - 40) return; // ещё влетает в кадр — не атакует
+
+    // Планировщик атак: телеграф, затем выбранный модуль фазы
+    const plan = e.getData('phasePlan') || ['blades'];
+    const mod = plan[phaseIdx % plan.length];
+    const nextAt = e.getData('nextAttackAt') || 0;
+    const leadSec = CFG.enemyTelegraph.bossLeadSec;
+    if (this.gameTime >= nextAt - leadSec && !e.getData('attackTel')) {
+      e.setData('attackTel', true);
+      e.setData('gladiusModule', mod);
+      e.setData('jawSnarl', 0.55);
+      this.startTelegraph(e, this.gladiusModuleColor(mod), leadSec);
+    }
+    if (this.gameTime >= nextAt) {
+      e.setData('attackTel', false);
+      e.setData('gladiusModule', mod);
+      e.setData('attackAnim', 1);
+      this.gladiusExecuteAttack(e, mod);
+      // Пауза до следующей атаки сокращается с каждой фазой
+      const mul = Math.pow(cfg.phaseSpeedMul, phaseIdx);
+      const minMs = cfg.shotMinMs * mul;
+      const maxMs = cfg.shotMaxMs * mul;
+      e.setData('nextAttackAt', this.gameTime + Phaser.Math.Between(
+        Math.round(minMs),
+        Math.round(maxMs)
+      ) / 1000);
+    }
+  }
+
+  // Выполнение модуля атаки текущей фазы
+  gladiusExecuteAttack(e, mod) {
+    const cfg = CFG.superboss;
+    const phase = e.getData('phaseIndex') || 0;
+    if (mod === 'blades') {
+      const plan = this.gladiusBladePlan(e);
+      this.fireEnemyAngles(e, plan.angles, plan.baseAng);
+    } else if (mod === 'spores') {
+      this.fireGladiusSpores(e, phase);
+    } else if (mod === 'rain') {
+      this.clearTelegraph(e);
+      this.startGladiusRain(e, phase);
+    } else if (mod === 'rush') {
+      this.clearTelegraph(e);
+      this.startGladiusRush(e, phase);
+    } else {
+      this.clearTelegraph(e);
+      this.spawnGladiusMinions(e, phase);
+      const pp = this.predictPlayerPos(cfg.leadSec);
+      const ang = Math.atan2(pp.y - e.y, pp.x - e.x);
+      this.fireEnemyAngles(e, [ang], ang);
+    }
+  }
+
+  // Модуль «Град»: капли по предсказанной позиции, текущей и «любимым» местам
+  startGladiusRain(e, phase) {
+    const cfg = CFG.superboss;
+    const count = cfg.rainCount + phase * cfg.rainPerPhase;
+    e.setData('jawSnarl', 0.7);
+    Sfx.enemyShoot();
+    const pred = this.predictPlayerPos(cfg.leadSec);
+    const spots = [
+      { x: pred.x, jitter: 26 },
+      { x: this.player.x, jitter: 26 }
+    ];
+    this.favoriteSpots(3).forEach((s) => spots.push({ x: s.x, jitter: 44 }));
+    for (let i = 0; i < count; i++) {
+      let x;
+      if (i < spots.length) {
+        const s = spots[i];
+        x = s.x + Phaser.Math.Between(-s.jitter, s.jitter);
+      } else {
+        x = pred.x + Phaser.Math.Between(-cfg.rainSpread, cfg.rainSpread);
+      }
+      x = Phaser.Math.Clamp(x, 36, GAME_WIDTH - 36);
+      this.spawnAcidDropWarning(x, cfg.rainFallMs + i * 55, cfg.rainSpeed);
+    }
+  }
+
+  // Модуль «Клинок-вихрь»: рывок через экран на предсказанной высоте игрока
+  startGladiusRush(e, phase) {
+    e.setData('gladiusState', 'rush');
+    const pp = this.predictPlayerPos(CFG.superboss.leadSec + 0.12);
+    e.setData('rushY', Phaser.Math.Clamp(pp.y, 90, GAME_HEIGHT - 90));
+    e.setData('rushTrailAt', 0);
+    this.cameras.main.shake(180, 0.009);
+    this.showFloatingText(e.x, e.y - 70, 'КЛИНОК-ВИХРЬ', '#ff5a3c');
+  }
+
+  // Модуль «Споры»: медленные самонаводящиеся капли (фиолетовое свечение)
+  fireGladiusSpores(e, phase) {
+    const cfg = CFG.superboss;
+    this.clearTelegraph(e);
+    const plan = this.gladiusSporePlan(e);
+    const speedBase = cfg.sporesSpeed + phase * 25;
+    const turnBase = cfg.sporesTurn + phase * cfg.sporesTurnPerPhase;
+    const muzzle = e.getData('muzzle') || 20;
+    plan.angles.forEach((ang) => {
+      const sx = e.x + Math.cos(ang) * muzzle;
+      const sy = e.y + Math.sin(ang) * muzzle;
+      const b = this.enemyBullets.get(sx, sy, 'ebullet');
+      if (!b) return;
+      b.setActive(true).setVisible(true).setDepth(15);
+      b.body.reset(sx, sy);
+      b.setSize(18, 10);
+      const vx = Math.cos(ang) * speedBase;
+      const vy = Math.sin(ang) * speedBase;
+      b.setVelocity(vx, vy);
+      b.setData('baseVx', vx);
+      b.setData('baseVy', vy);
+      b.setData('homing', true);
+      b.setData('homingSpeed', speedBase);
+      b.setData('homingTurn', turnBase);
+      b.setData('expireAt', this.gameTime + 6);
+      b.setRotation(ang);
+      const glow = this.add
+        .image(sx, sy, 'glow')
+        .setDepth(14)
+        .setTint(0xc060ff)
+        .setAlpha(0.75)
+        .setScale(0.46)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      b.setData('glow', glow);
+    });
+    Sfx.enemyShoot();
+  }
+
+  // Модуль «Свита»: мелкие дроны из-за спины (до предела живых)
+  spawnGladiusMinions(e, phase) {
+    const cfg = CFG.superboss;
+    let count = cfg.minions + Math.floor(phase / 2) * cfg.minionsPerTwoPhases;
+    const alive = this.enemies.getChildren().filter(
+      (x) => x.active && x.getData('minion')
+    ).length;
+    count = Math.min(count, Math.max(0, cfg.minionsMax - alive));
+    Sfx.screech();
+    for (let i = 0; i < count; i++) {
+      const m = this.spawnEnemy({
+        x: e.x - 30,
+        y: Phaser.Math.Clamp(e.y + Phaser.Math.Between(-80, 80), 50, GAME_HEIGHT - 50),
+        behavior: i % 2 ? 'dive' : Phaser.Math.RND.pick(['zigzag', 'weave']),
+        minion: true
+      });
+      if (m) {
+        m.setData('minion', true);
+        m.setData('points', 0);
+      }
+    }
+  }
+
   spawnPickup() {
     // Веса: щит, скорострельность и замедление чаще, новое оружие реже
     const weights = [
@@ -1903,7 +2496,27 @@ class GameScene extends Phaser.Scene {
       const mul = this.slowMul();
       const bvx = b.getData('baseVx');
       const bvy = b.getData('baseVy');
-      if (bvx !== undefined) b.body.velocity.set(bvx * mul, bvy * mul);
+      if (b.getData('homing')) {
+        // Самонаводящаяся спора Гладилуса: доворачивает к игроку
+        const desired = Math.atan2(this.player.y - b.y, this.player.x - b.x);
+        const cur = Math.atan2(bvy, bvx);
+        const turn = Math.max(0.02, (b.getData('homingTurn') || 1.5) * dt);
+        const next = Phaser.Math.Angle.RotateTo(cur, desired, turn);
+        const sp = b.getData('homingSpeed') || 250;
+        const nx = Math.cos(next) * sp;
+        const ny = Math.sin(next) * sp;
+        b.setData('baseVx', nx);
+        b.setData('baseVy', ny);
+        b.setRotation(next);
+        b.body.velocity.set(nx * mul, ny * mul);
+      } else if (bvx !== undefined) {
+        b.body.velocity.set(bvx * mul, bvy * mul);
+      }
+      const expireAt = b.getData('expireAt') || 0;
+      if (expireAt && this.gameTime > expireAt) {
+        this.deactivate(b);
+        return;
+      }
       // Свечение следует за кислотой — так снаряд заметнее на тёмном фоне
       const ebGlow = b.getData('glow');
       if (ebGlow && ebGlow.active) {
@@ -1968,6 +2581,8 @@ class GameScene extends Phaser.Scene {
             this.updateRayBoss(e, dt, phase, CFG.bosses.ray);
           } else if (bossType === 'hive') {
             this.updateHiveBoss(e, dt, phase, CFG.bosses.hive);
+          } else if (bossType === 'gladius') {
+            this.updateGladiusBoss(e, dt, phase, CFG.superboss);
           } else {
             // Страж-полип: входит в кадр, зависает справа и ведёт прицел по игроку.
             // В ярости (HP <= половины) маневрирует быстрее и меняет цвет.
@@ -2318,12 +2933,45 @@ class GameScene extends Phaser.Scene {
         }
       }
 
+      // Руки-клинки Гладилуса: живут на плечах, при атаке делают взмах
+      const gArms = e.getData('gladiusArms');
+      if (gArms && gArms.length) {
+        const arot = e.rotation || 0;
+        const acos = Math.cos(arot);
+        const asin = Math.sin(arot);
+        const swing = e.getData('attackAnim') || 0;
+        for (let ai = 0; ai < gArms.length; ai++) {
+          const arm = gArms[ai];
+          const chain = arm.segs;
+          if (!chain || !chain.length || !chain[0].active) continue;
+          let ang = arm.base + arot +
+            Math.sin(this.enemyTime * arm.freq + arm.phase) * arm.amp * (1 - 0.35 * swing) +
+            arm.swingDir * swing * (arm.main ? 0.85 : 0.4);
+          let px = e.x + arm.ox * acos - arm.oy * asin;
+          let py = e.y + arm.ox * asin + arm.oy * acos;
+          for (let si = 0; si < chain.length; si++) {
+            const seg = chain[si];
+            if (!seg.active) continue;
+            seg.setPosition(px, py);
+            seg.setRotation(ang);
+            const len = seg.displayWidth * 0.82;
+            px += Math.cos(ang) * len;
+            py += Math.sin(ang) * len;
+            // Сустав гнётся по своей волне; на взмахе рука выпрямляется
+            ang += arm.swingDir * swing * 0.3 +
+              Math.sin(this.enemyTime * arm.elbowFreq + arm.phase - si * 0.7) *
+              arm.elbowAmp * (1 - 0.4 * swing);
+          }
+        }
+      }
+
       // Враги ушли за левый край — убираем (кроме ската в нырке:
       // он уходит за край и возвращается справа)
-      const rayInDive = e.getData('miniBoss') &&
-        (e.getData('bossType') || 'polyp') === 'ray' &&
-        e.getData('rayState') === 'dive';
-      if (e.x < -80 && !rayInDive) {
+      const bossCrossing = e.getData('miniBoss') && (
+        ((e.getData('bossType') || 'polyp') === 'ray' && e.getData('rayState') === 'dive') ||
+        ((e.getData('bossType') || 'polyp') === 'gladius' && e.getData('gladiusState') === 'rush')
+      );
+      if (e.x < -80 && !bossCrossing) {
         this.destroyEnemyVisuals(e);
         e.destroy();
         return;
@@ -2333,7 +2981,8 @@ class GameScene extends Phaser.Scene {
       const isBossNow = !!e.getData('miniBoss');
       const bossTypeNow = isBossNow ? (e.getData('bossType') || 'polyp') : null;
       const rayDiving = bossTypeNow === 'ray' && e.getData('rayState') === 'dive';
-      if (e.getData('canShoot') && e.x < GAME_WIDTH - 40 && !rayDiving) {
+      if (e.getData('canShoot') && e.x < GAME_WIDTH - 40 && !rayDiving &&
+          bossTypeNow !== 'gladius') {
         const nextShot = e.getData('nextShot');
         const lead = isBossNow
           ? CFG.enemyTelegraph.bossLeadSec
@@ -2422,6 +3071,14 @@ class GameScene extends Phaser.Scene {
     const bossType = enemy.getData('bossType') || 'polyp';
     if (bossType === 'ray') {
       return { baseAng: baseAng, angles: [baseAng] };
+    }
+    if (bossType === 'gladius') {
+      const ph = enemy.getData('phaseIndex') || 0;
+      const plan = enemy.getData('phasePlan') || ['blades'];
+      const mod = enemy.getData('gladiusModule') || plan[ph % plan.length];
+      if (mod === 'blades') return this.gladiusBladePlan(enemy);
+      if (mod === 'spores') return this.gladiusSporePlan(enemy);
+      return { baseAng: baseAng, angles: [] };
     }
     if (bossType === 'hive') {
       return { baseAng: baseAng, angles: [] };
@@ -2560,6 +3217,7 @@ class GameScene extends Phaser.Scene {
   // Общий переход босса в ярость при HP <= половины
   updateBossRage(e) {
     if (e.getData('rage')) return;
+    if ((e.getData('bossType') || 'polyp') === 'gladius') return;
     const maxHp = e.getData('maxHp') || 1;
     const hp = e.getData('hp') || 0;
     if (hp <= 0 || hp > maxHp / 2) return;
@@ -3000,6 +3658,16 @@ class GameScene extends Phaser.Scene {
       });
       enemy.setData('bossJaws', null);
     }
+    // Руки-клинки Гладилуса
+    const gArms = enemy.getData('gladiusArms');
+    if (gArms) {
+      gArms.forEach((arm) => {
+        (arm.segs || []).forEach((seg) => {
+          if (seg && seg.active) seg.destroy();
+        });
+      });
+      enemy.setData('gladiusArms', null);
+    }
   }
 
   // Таймеры бонусов
@@ -3095,6 +3763,10 @@ class GameScene extends Phaser.Scene {
     if (!enemy || !enemy.active) return;
     let dmg = Math.max(0, Number(damage) || 0);
     if (dmg <= 0) return;
+
+    // Неуязвимость на смене фазы супербосса
+    const invulnUntil = enemy.getData('invulnUntil') || 0;
+    if (invulnUntil && this.time.now < invulnUntil) return;
 
     // Энергощит щитоносца: сначала поглощает урон, излишек идёт в корпус
     const shieldHp = enemy.getData('shieldHp') || 0;
@@ -3330,29 +4002,45 @@ class GameScene extends Phaser.Scene {
     if (clean) {
       this.addRepairCharge(type === 'polyp' ? CFG.repair.polypCharge : 1);
     }
-    // Со стража сектора — большое вознаграждение: ремонт и случайное оружие
+    // С босса — ремонт и случайное оружие; с Гладилуса — два бонуса
     if (isMini) {
+      const isSuper = bossType === 'gladius';
       this.spawnPickupItem('repair', enemy.x, enemy.y);
-      const bonus = Phaser.Math.RND.pick(['spread', 'homing', 'orb', 'laser', 'slow']);
-      this.spawnPickupItem(bonus, enemy.x - 20, enemy.y + 26);
+      const dropCount = isSuper ? 2 : 1;
+      for (let i = 0; i < dropCount; i++) {
+        const bonus = Phaser.Math.RND.pick(['spread', 'homing', 'orb', 'laser', 'slow']);
+        this.spawnPickupItem(bonus, enemy.x - 20 - i * 34, enemy.y + 26 + i * 24);
+      }
       // Эффектная гибель: несколько взрывов, тряска и вспышка
-      this.cameras.main.shake(340, 0.016);
+      this.cameras.main.shake(isSuper ? 460 : 340, isSuper ? 0.022 : 0.016);
       this.cameras.main.flash(220, 255, 170, 90);
       this.flashAlert();
       const bx = enemy.x;
       const by = enemy.y;
-      for (let i = 0; i < 5; i++) {
-        const ox = Phaser.Math.Between(-70, 70);
-        const oy = Phaser.Math.Between(-60, 60);
-        this.time.delayedCall(i * 110, () => {
-          this.spawnExplosion(bx + ox, by + oy, i % 2 ? 0xffb000 : 0x9bff4d, 16);
+      const booms = isSuper ? 9 : 5;
+      for (let i = 0; i < booms; i++) {
+        const ox = Phaser.Math.Between(-90, 90);
+        const oy = Phaser.Math.Between(-80, 80);
+        this.time.delayedCall(i * 95, () => {
+          this.spawnExplosion(
+            bx + ox,
+            by + oy,
+            i % 2 ? 0xffb000 : isSuper ? 0xffd27a : 0x9bff4d,
+            isSuper ? 18 : 16
+          );
         });
       }
       if (this.bossRef === enemy) this.bossRef = null;
     }
 
     const deathCol = type === 'polyp'
-      ? (bossType === 'ray' ? 0xffb04a : bossType === 'hive' ? 0xc9ff7a : 0x8aff3a)
+      ? (bossType === 'ray'
+        ? 0xffb04a
+        : bossType === 'hive'
+          ? 0xc9ff7a
+          : bossType === 'gladius'
+            ? 0xffd27a
+            : 0x8aff3a)
       : 0x9bff4d;
     this.spawnExplosion(enemy.x, enemy.y, deathCol, type === 'polyp' ? 18 : 10);
     this.spawnAcidSplash(enemy.x, enemy.y, type === 'polyp' ? 22 : 12);
